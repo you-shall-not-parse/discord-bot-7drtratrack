@@ -106,6 +106,7 @@ class BroadcastKillfeed(commands.Cog):
         self.feeds: dict[str, RollingFeed] = {}
         self.locks = {server: asyncio.Lock() for server in SERVER_LABELS}
         self.retry_at: dict[str, float] = {}
+        self.diagnostics: dict[str, dict[str, Any]] = {}
         try:
             with open(STATE_FILE, encoding="utf-8") as handle:
                 state = json.load(handle)
@@ -135,11 +136,25 @@ class BroadcastKillfeed(commands.Cog):
             backend = self._backend(server)
             feed = self.feeds.setdefault(server, RollingFeed())
             logs = await backend.get_mapvote_logs()
+            diagnostic = self.diagnostics.setdefault(server, {})
+            diagnostic.update(
+                last_poll=time.time(),
+                logs=len(logs),
+                recognised_kills=sum(format_kill(item) is not None for item in logs),
+                recent_kills=sum(
+                    format_kill(item) is not None
+                    and time.time() - DISPLAY_SECONDS < float(item.get("timestamp_ms") or 0) / 1000 <= time.time() + POLL_SECONDS
+                    for item in logs
+                ),
+                error=None,
+            )
             feed.ingest(logs, time.time())
             message = feed.render(time.time())
             if message != feed.last_sent:
                 await backend.send_server_broadcast(message)
                 feed.last_sent = message
+                diagnostic["last_broadcast"] = time.time()
+                diagnostic["banner_lines"] = len(message.splitlines())
 
     @tasks.loop(seconds=POLL_SECONDS)
     async def poll(self) -> None:
@@ -147,9 +162,11 @@ class BroadcastKillfeed(commands.Cog):
             try:
                 await self._tick(server)
             except HLLBackendError as exc:
+                self.diagnostics.setdefault(server, {})["error"] = str(exc)
                 self.retry_at[server] = time.monotonic() + max(POLL_SECONDS, exc.retry_after or 60)
                 LOGGER.warning("Broadcast kill feed %s: %s", server, exc)
             except Exception:
+                self.diagnostics.setdefault(server, {})["error"] = "Unexpected error; see bot.log.txt"
                 LOGGER.exception("Broadcast kill feed failed for %s", server)
 
     @poll.before_loop
@@ -160,16 +177,34 @@ class BroadcastKillfeed(commands.Cog):
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
     @app_commands.check(_can_manage)
     @app_commands.choices(
-        action=[app_commands.Choice(name=value, value=value) for value in ("on", "off", "status")],
+        action=[app_commands.Choice(name=value, value=value) for value in ("on", "off", "status", "test")],
         server=[app_commands.Choice(name=label, value=key) for key, label in SERVER_LABELS.items()],
     )
     async def killfeed(self, interaction: discord.Interaction, action: str, server: str = "server_2") -> None:
         await interaction.response.defer(ephemeral=True)
-        if server not in SERVER_LABELS or action not in {"on", "off", "status"}:
+        if server not in SERVER_LABELS or action not in {"on", "off", "status", "test"}:
             await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
             return
         async with self.locks[server]:
             try:
+                if action == "test":
+                    message = "KILL FEED TEST | SoldierOne [M1 GARAND] EnemyPlayer | [TK] SoldierTwo [RIFLE] FriendlyPlayer"
+                    await self._backend(server).send_server_broadcast(message)
+                    # Keep the test visible long enough to check it in game.
+                    feed = self.feeds.setdefault(server, RollingFeed())
+                    feed.lines.clear()
+                    feed.lines.append((time.time(), message))
+                    feed.last_sent = message
+                    self.diagnostics.setdefault(server, {}).update(
+                        last_broadcast=time.time(), banner_lines=1, error=None,
+                    )
+                    await interaction.followup.send(
+                        f"Bifrost accepted the test banner for {SERVER_LABELS[server]}. Check that game server now. "
+                        "An enabled feed keeps the test for up to 45 seconds, unless new kills push it out. "
+                        "If the feed is disabled, use `/killfeed action:off` with the same server to clear the test.",
+                        ephemeral=True,
+                    )
+                    return
                 if action != "status":
                     backend = self._backend(server)
                     updated = self.enabled.copy()
@@ -189,6 +224,7 @@ class BroadcastKillfeed(commands.Cog):
                     if action == "off":
                         self.feeds.pop(server, None)
             except (HLLBackendError, OSError) as exc:
+                self.diagnostics.setdefault(server, {})["error"] = str(exc)
                 LOGGER.warning("Could not change broadcast kill feed for %s: %s", server, exc)
                 await interaction.followup.send(f"Could not change the kill feed: {exc}", ephemeral=True)
                 return
@@ -196,6 +232,23 @@ class BroadcastKillfeed(commands.Cog):
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
                 text += " Updates every 15 seconds; shows up to five kills for 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+            if action == "status":
+                diagnostic = self.diagnostics.get(server, {})
+                last_poll = diagnostic.get("last_poll")
+                text += f"\nLast successful log poll: <t:{int(last_poll)}:R>." if last_poll else "\nNo successful log poll since startup."
+                if last_poll:
+                    text += (
+                        f"\nLogs returned: {diagnostic['logs']}; recognised kills/TKs: {diagnostic['recognised_kills']}; "
+                        f"within the last {DISPLAY_SECONDS} seconds: {diagnostic['recent_kills']}."
+                    )
+                last_broadcast = diagnostic.get("last_broadcast")
+                if last_broadcast:
+                    text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."
+                else:
+                    text += "\nNo broadcast accepted since startup."
+                if diagnostic.get("error"):
+                    text += f"\nLast error: {str(diagnostic['error'])[:500]}"
+                text += "\nUse `/killfeed action:test` with this server to check a banner without waiting for a kill."
             await interaction.followup.send(text, ephemeral=True)
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:

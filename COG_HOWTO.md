@@ -439,12 +439,22 @@ Administrators and members with the server admin role can use:
 
 - `/killfeed action:on server:Public` (or choose `HLLV`)
 - `/killfeed action:status server:Public`
+- `/killfeed action:test server:Public` to send a sample kill/TK banner immediately
 - `/killfeed action:off server:Public` to stop updates and clear the banner
 
 The server choice defaults to Public. Both servers start disabled. Settings
 persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).
 The cog loads with the bot; restart after deploying to register the command.
 It uses the existing Bifrost credentials, server IDs, and configured API URLs.
+
+If no banner appears, use `test` on the same server you are playing on. This
+sends a sample directly and reports whether Bifrost accepted it, without
+waiting for a real kill. It does not enable the feed. An enabled feed keeps the
+test for up to 45 seconds, unless newer kills push it out. If the feed is
+disabled, use `off` with the same server to clear the test. `status` reports
+the last successful log poll, returned log count, recognised and recent kill
+counts, last accepted broadcast, and any last error. Acceptance by Bifrost
+does not confirm that the banner rendered on a player's screen.
 
 Logs are polled every 15 seconds, with a shared backend cache to respect the
 per-server limit. The banner shows the latest five kills, newest first, within

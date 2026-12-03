@@ -152,3 +152,61 @@ def test_command_persists_and_off_clears(monkeypatch, tmp_path):
         client.send_server_broadcast.assert_awaited_once_with("")
         assert not BroadcastKillfeed(Mock()).enabled
     asyncio.run(run())
+
+
+def test_test_banner_does_not_enable_feed_and_survives_next_poll(monkeypatch, tmp_path):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(module, "STATE_FILE", str(path))
+    monkeypatch.setattr(module.time, "time", lambda: 1000)
+    client = Mock(provider="bifrost", get_mapvote_logs=AsyncMock(return_value=[]),
+                  send_server_broadcast=AsyncMock())
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        cog = BroadcastKillfeed(Mock())
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "test", "hllv")
+        assert not cog.enabled
+        assert not path.exists()
+        message = client.send_server_broadcast.call_args.args[0]
+        assert "KILL FEED TEST" in message and "[TK]" in message
+        client.get_mapvote_logs.assert_not_awaited()
+        cog.enabled.add("hllv")
+        await cog._tick("hllv")
+        client.send_server_broadcast.assert_awaited_once()
+        assert cog.feeds["hllv"].render(1046) == ""
+    asyncio.run(run())
+
+
+def test_status_reports_poll_and_broadcast_errors(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+
+    async def run():
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        cog = BroadcastKillfeed(Mock())
+        cog.diagnostics["server_2"] = {
+            "last_poll": 1000, "logs": 10, "recognised_kills": 3, "recent_kills": 0,
+            "last_broadcast": 999, "banner_lines": 0, "error": "Server unreachable",
+        }
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "status")
+        text = interaction.followup.send.call_args.args[0]
+        assert "recognised kills/TKs: 3" in text
+        assert "last 45 seconds: 0" in text
+        assert "Server unreachable" in text
+        assert "Last accepted broadcast" in text
+    asyncio.run(run())
+
+
+def test_rejected_test_broadcast_is_reported(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("denied")))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        cog = BroadcastKillfeed(Mock())
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "test")
+        assert "denied" in interaction.followup.send.call_args.args[0]
+        assert cog.diagnostics["server_2"]["error"] == "denied"
+        assert not cog.enabled
+    asyncio.run(run())
