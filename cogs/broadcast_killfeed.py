@@ -23,7 +23,7 @@ LOGGER = logging.getLogger(__name__)
 STATE_FILE = data_path("broadcast_killfeed.json")
 SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
 ADMIN_ROLE_ID = 1279832920479109160
-POLL_SECONDS = 15
+POLL_SECONDS = 16  # One-second margin above Bifrost's 15-second minimum.
 DISPLAY_SECONDS = 45
 PAGE_SECONDS = 10
 MAX_EVENT_AGE_SECONDS = 120
@@ -137,6 +137,8 @@ class BroadcastKillfeed(commands.Cog):
         self.feeds: dict[str, RollingFeed] = {}
         self.locks = {server: asyncio.Lock() for server in SERVER_LABELS}
         self.retry_at: dict[str, float] = {}
+        self.display_retry_at: dict[str, float] = {}
+        self.next_poll_at: dict[str, float] = {}
         self.diagnostics: dict[str, dict[str, Any]] = {}
         try:
             with open(STATE_FILE, encoding="utf-8") as handle:
@@ -168,7 +170,11 @@ class BroadcastKillfeed(commands.Cog):
                 return
             backend = self._backend(server)
             feed = self.feeds.setdefault(server, RollingFeed())
-            logs = await backend.get_killfeed_logs()
+            try:
+                logs = await backend.get_killfeed_logs()
+            except HLLBackendError as exc:
+                self._record_api_error(server, exc, source="log")
+                raise
             diagnostic = self.diagnostics.setdefault(server, {})
             diagnostic.update(
                 last_poll=time.time(),
@@ -181,45 +187,65 @@ class BroadcastKillfeed(commands.Cog):
                     for item in logs
                 ),
                 error=None,
+                log_error=None,
             )
             feed.ingest(logs, time.time())
             await self._show_feed(server, backend, feed)
 
     async def _show_feed(self, server: str, backend: Any, feed: RollingFeed) -> None:
+        if time.monotonic() < self.display_retry_at.get(server, 0):
+            return
         now = time.time()
         message = feed.render(now)
         if message != feed.last_sent or feed.page_due(now):
-            await backend.send_server_broadcast(message)
+            try:
+                await backend.send_server_broadcast(message)
+            except HLLBackendError as exc:
+                self._record_api_error(server, exc, source="broadcast")
+                raise
             # No other operation can change the queue while this server is locked.
             feed.acknowledge(time.time())
             feed.last_sent = message
             self.diagnostics.setdefault(server, {}).update(
                 last_broadcast=time.time(), banner_lines=len(message.splitlines()), error=None,
+                broadcast_error=None,
             )
 
     async def _display_tick(self, server: str) -> None:
         async with self.locks[server]:
-            if server not in self.enabled or time.monotonic() < self.retry_at.get(server, 0):
+            if server not in self.enabled:
                 return
             feed = self.feeds.get(server)
             if feed is not None:
                 await self._show_feed(server, self._backend(server), feed)
+
+    def _record_api_error(self, server: str, exc: HLLBackendError, *, source: str) -> None:
+        delay = max(1.0, exc.retry_after) if exc.retry_after is not None else 60.0
+        retry_at = time.monotonic() + delay
+        if source == "log":
+            self.retry_at[server] = retry_at
+            self.next_poll_at[server] = retry_at
+        else:
+            self.display_retry_at[server] = retry_at
+        self.diagnostics.setdefault(server, {})[f"{source}_error"] = str(exc)
 
     async def _run_tick(self, server: str, *, display_only: bool = False) -> None:
         try:
             if display_only:
                 await self._display_tick(server)
             else:
+                if time.monotonic() < self.next_poll_at.get(server, 0):
+                    return
+                self.next_poll_at[server] = time.monotonic() + POLL_SECONDS
                 await self._tick(server)
         except HLLBackendError as exc:
             self.diagnostics.setdefault(server, {})["error"] = str(exc)
-            self.retry_at[server] = time.monotonic() + max(POLL_SECONDS, exc.retry_after or 60)
             LOGGER.warning("Broadcast kill feed %s: %s", server, exc)
         except Exception:
             self.diagnostics.setdefault(server, {})["error"] = "Unexpected error; see bot.log.txt"
             LOGGER.exception("Broadcast kill feed failed for %s", server)
 
-    @tasks.loop(seconds=POLL_SECONDS)
+    @tasks.loop(seconds=1)
     async def poll(self) -> None:
         for server in SERVER_LABELS:
             await self._run_tick(server)
@@ -287,6 +313,8 @@ class BroadcastKillfeed(commands.Cog):
                     atomic_json_dump(STATE_FILE, {key: key in updated for key in SERVER_LABELS})
                     self.enabled = updated
                     self.retry_at.pop(server, None)
+                    self.display_retry_at.pop(server, None)
+                    self.next_poll_at.pop(server, None)
                     if action == "off":
                         self.feeds.pop(server, None)
             except (HLLBackendError, OSError) as exc:
@@ -297,7 +325,7 @@ class BroadcastKillfeed(commands.Cog):
             status = "enabled" if server in self.enabled else "disabled"
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
-                text += " Polls logs every 15 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+                text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
             if action == "status":
                 diagnostic = self.diagnostics.get(server, {})
                 text += "\nLog source: Bifrost raw server logs."
@@ -318,8 +346,9 @@ class BroadcastKillfeed(commands.Cog):
                     text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."
                 else:
                     text += "\nNo broadcast accepted since startup."
-                if diagnostic.get("error"):
-                    text += f"\nLast error: {str(diagnostic['error'])[:500]}"
+                errors = list(dict.fromkeys(str(diagnostic[key]) for key in ("log_error", "broadcast_error", "error") if diagnostic.get(key)))
+                if errors:
+                    text += "\nLast error: " + "; ".join(errors)[:500]
                 text += "\nUse `/killfeed action:test` with this server to check a banner without waiting for a kill."
             await interaction.followup.send(text, ephemeral=True)
 

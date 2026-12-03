@@ -363,6 +363,8 @@ def test_twelve_kills_all_reach_banner_without_extra_log_polls(monkeypatch, tmp_
 def test_failed_page_send_preserves_queue_for_retry(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(module.time, "time", lambda: 1000)
+    clock = [1000]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down")))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -380,6 +382,9 @@ def test_failed_page_send_preserves_queue_for_retry(monkeypatch, tmp_path):
         assert feed.shown == 0
         assert feed.last_sent is None
         client.send_server_broadcast.side_effect = None
+        await cog._display_tick("server_2")
+        assert client.send_server_broadcast.await_count == 1
+        clock[0] += 60
         await cog._display_tick("server_2")
         client.send_server_broadcast.assert_awaited_with(expected)
         assert len(feed.pending) == 7
@@ -449,4 +454,73 @@ def test_slow_send_does_not_use_up_page_display_time(monkeypatch, tmp_path):
         clock[0] = 1029
         await cog._display_tick("server_2")
         assert client.send_server_broadcast.await_count == 1
+    asyncio.run(run())
+
+
+def test_raw_text_rate_limit_carries_one_second_retry():
+    async def run():
+        client = backend()
+        client._graphql = AsyncMock(return_value={"guildGetRawLogs": {
+            "success": False,
+            "error": "Rate limited. Please wait 1 seconds before requesting raw logs again.",
+        }})
+        with pytest.raises(HLLBackendError) as failure:
+            await client.get_killfeed_logs()
+        assert failure.value.retry_after == 1
+    asyncio.run(run())
+
+
+def test_log_rate_limit_retries_promptly_without_stopping_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    message = "Rate limited. Please wait 1 seconds before requesting raw logs again."
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(),
+                  get_killfeed_logs=AsyncMock(side_effect=[HLLBackendError(message, retry_after=1), []]))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.ingest([], 1000)
+        feed.ingest([kill(killer=f"Player{i}") for i in range(6)], 1000)
+        cog.feeds["server_2"] = feed
+        await cog._run_tick("server_2")
+        assert cog.next_poll_at["server_2"] == 1001
+        await cog._run_tick("server_2", display_only=True)
+        assert feed.shown == 5  # Log cooldown must not freeze broadcasts.
+        assert cog.diagnostics["server_2"]["log_error"] == message
+        clock[0] = 1000.5
+        await cog._run_tick("server_2")
+        assert client.get_killfeed_logs.await_count == 1
+        clock[0] = 1001
+        await cog._run_tick("server_2")
+        assert client.get_killfeed_logs.await_count == 2
+        assert cog.diagnostics["server_2"]["log_error"] is None
+        clock[0] = 1010
+        await cog._run_tick("server_2", display_only=True)
+        assert feed.shown == 6
+        clock[0] = 1016
+        await cog._run_tick("server_2")
+        assert client.get_killfeed_logs.await_count == 2  # Normal interval is 16 seconds.
+    asyncio.run(run())
+
+
+def test_broadcast_cooldown_does_not_stop_log_polling(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+                  send_server_broadcast=AsyncMock(side_effect=HLLBackendError("limited", retry_after=30)))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        await cog._run_tick("server_2")
+        assert "server_2" in cog.display_retry_at
+        await cog._tick("server_2")
+        assert client.get_killfeed_logs.await_count == 2
+        assert client.send_server_broadcast.await_count == 1
+        assert cog.diagnostics["server_2"]["broadcast_error"] == "limited"
     asyncio.run(run())

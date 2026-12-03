@@ -457,7 +457,8 @@ counts, newest log timestamp, queued kill count, kills sent in pages since start
 last accepted broadcast, and any last error. Acceptance by Bifrost
 does not confirm that the banner rendered on a player's screen.
 
-The feed reads `guildGetRawLogs` every 15 seconds and parses the original RCON
+The feed reads `guildGetRawLogs` every 16 seconds (a one-second safety margin
+above the API's 15-second limit) and parses the original RCON
 kill and team-kill messages. It uses a separate cache from processed map-vote
 logs and respects the raw endpoint's per-server limit. Recognised kills are queued
 in arrival order, oldest first within each returned batch. The banner shows up to
@@ -466,8 +467,13 @@ every 10 seconds independently of log polling. The final page stays for 45 secon
 after being sent and is then cleared. A burst of 12 kills appears as pages of
 five, five, and two; excess kills are not discarded at the five-line limit.
 Pages leave the queue only when Bifrost accepts the broadcast. Failed sends retain
-the waiting kills for retry. API failures are logged and retried with backoff;
-outages can delay expiry and updates.
+the waiting kills for retry. Rate-limit delays are read from structured errors or
+the endpoint's plain-text "Please wait N seconds" response; the local scheduler
+checks once a second and retries after the stated delay. Unknown API failures
+use a 60-second backoff. Log and broadcast cooldowns are separate, so a raw-log
+limit does not pause already queued pages, and a broadcast limit does not stop
+log polling. Status retains each source's error until that source succeeds.
+Outages can delay expiry and updates.
 Newly received kills up to two minutes old are accepted to tolerate Bifrost log
 delivery delay; older incoming events are discarded. Accepted kills do not expire
 while waiting in the queue. Repeated events do not extend display time or join the

@@ -153,6 +153,21 @@ def _extract_retry_after_seconds(payload: Any) -> float | None:
     if not isinstance(payload, dict):
         return None
 
+    for key in ("retryAfter", "retry_after"):
+        if payload.get(key) is not None:
+            try:
+                return max(0.0, float(payload[key]))
+            except (TypeError, ValueError):
+                pass
+
+    # Endpoint-level failures can return only a human-readable error string.
+    for key in ("error", "message"):
+        message = payload.get(key)
+        if isinstance(message, str) and "rate limit" in message.casefold():
+            match = re.search(r"\bwait\s+(\d+(?:\.\d+)?)\s*seconds?\b", message, re.IGNORECASE)
+            if match:
+                return float(match.group(1))
+
     errors = payload.get("errors")
     if not isinstance(errors, list):
         return None
@@ -740,7 +755,7 @@ class BifrostBackendClient:
         )
         payload = data.get("guildSendBroadcast") or {}
         if not isinstance(payload, dict) or not payload.get("success"):
-            raise HLLBackendError(_extract_error_message(payload))
+            raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
         return payload
 
     async def set_mapvote_rotation(self, map_ids: list[str]) -> dict[str, Any]:
