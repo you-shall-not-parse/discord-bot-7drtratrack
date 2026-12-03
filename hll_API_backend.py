@@ -49,6 +49,9 @@ class HLLBackendClient(Protocol):
     async def get_mapvote_logs(self) -> list[dict[str, Any]]:
         ...
 
+    async def get_killfeed_logs(self) -> list[dict[str, Any]]:
+        ...
+
     async def set_mapvote_rotation(self, map_ids: list[str]) -> dict[str, Any]:
         ...
 
@@ -217,6 +220,9 @@ class CRCONBackendClient:
     async def send_server_broadcast(self, message: str) -> dict[str, Any]:
         raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
 
+    async def get_killfeed_logs(self) -> list[dict[str, Any]]:
+        raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
+
     def _auth_headers(self) -> dict[str, str]:
         api_key = self._api_key()
         if not api_key:
@@ -381,6 +387,9 @@ class BifrostBackendClient:
         self._logs_lock = asyncio.Lock()
         self._logs_cache: list[dict[str, Any]] = []
         self._logs_fetched_at: float | None = None
+        self._raw_logs_lock = asyncio.Lock()
+        self._raw_logs_cache: list[dict[str, Any]] = []
+        self._raw_logs_fetched_at: float | None = None
 
         if not self.server_id:
             raise HLLBackendConfigError(
@@ -682,6 +691,39 @@ class BifrostBackendClient:
                 }
             )
         return normalized_logs
+
+    async def get_killfeed_logs(self) -> list[dict[str, Any]]:
+        # Raw logs carry the original RCON kill text; processed logs may omit it.
+        async with self._raw_logs_lock:
+            if self._raw_logs_fetched_at is not None and time.monotonic() - self._raw_logs_fetched_at < 15:
+                return list(self._raw_logs_cache)
+            data = await self._graphql(
+                "query GuildGetRawLogs($serverId: ID!) {"
+                " guildGetRawLogs(serverId: $serverId) {"
+                " success error logs { timestamp message }"
+                " }"
+                "}",
+                {"serverId": self.server_id},
+            )
+            payload = data.get("guildGetRawLogs") or {}
+            if not isinstance(payload, dict) or not payload.get("success") or payload.get("error"):
+                raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
+            logs = payload.get("logs")
+            if not isinstance(logs, list):
+                raise HLLBackendError("Bifrost raw logs response did not contain a log list")
+            normalized = []
+            for item in logs:
+                if not isinstance(item, dict):
+                    continue
+                timestamp = str(item.get("timestamp") or "").strip()
+                normalized.append({
+                    "timestamp": timestamp,
+                    "timestamp_ms": _iso_to_timestamp_ms(timestamp),
+                    "data": {"message": item.get("message")},
+                })
+            self._raw_logs_cache = normalized
+            self._raw_logs_fetched_at = time.monotonic()
+            return list(normalized)
 
     async def send_server_broadcast(self, message: str) -> dict[str, Any]:
         message = message.strip()
