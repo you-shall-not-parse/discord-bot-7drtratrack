@@ -459,10 +459,15 @@ does not confirm that the banner rendered on a player's screen.
 The feed reads `guildGetRawLogs` every 15 seconds and parses the original RCON
 kill and team-kill messages. It uses a separate cache from processed map-vote
 logs and respects the raw endpoint's per-server limit. The banner shows the latest five kills, newest first, within
-500 characters. Kills expire after 45 seconds, and an empty feed clears the
+500 characters. Newly received kills stay for 45 seconds after receipt, and an empty feed clears the
 banner on the next successful poll. Startup and re-enabling skip existing logs.
 At busy times only the latest five kills are displayed. API failures are logged
 and retried with backoff; outages can delay expiry and updates.
+Newly received kills up to two minutes old are accepted to tolerate Bifrost log
+delivery delay; older events are discarded. Repeated events do not extend their
+display time. The 15-second API limit and Bifrost's own log delivery delay still
+apply. The raw-log cache measures its interval from request start so a slow
+response does not cause the next scheduled poll to reuse the previous result.
 
 While enabled, the feed takes over the existing broadcast banner. Disable the
 broadcast rotation in Bifrost's Configuration > Server Messages to prevent it

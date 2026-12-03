@@ -24,6 +24,7 @@ SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
 ADMIN_ROLE_ID = 1279832920479109160
 POLL_SECONDS = 15
 DISPLAY_SECONDS = 45
+MAX_EVENT_AGE_SECONDS = 120
 MAX_LINES = 5
 RAW_KILL_RE = re.compile(
     r"^\s*(?:\[[^\]\r\n]*\]\s*)?"
@@ -98,11 +99,13 @@ class RollingFeed:
             if not self.primed:
                 continue
             timestamp = float(item.get("timestamp_ms") or 0) / 1000
-            if not now - DISPLAY_SECONDS < timestamp <= now + POLL_SECONDS:
+            if not now - MAX_EVENT_AGE_SECONDS < timestamp <= now + POLL_SECONDS:
                 continue
             line = format_kill(item)
             if line:
-                self.lines.append((timestamp, line))
+                # Bifrost may deliver a kill after much of its display time
+                # has elapsed. Retain new arrivals for the full display window.
+                self.lines.append((now, line))
         self.primed = True
 
     def render(self, now: float) -> str:

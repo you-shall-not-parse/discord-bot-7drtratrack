@@ -697,6 +697,7 @@ class BifrostBackendClient:
         async with self._raw_logs_lock:
             if self._raw_logs_fetched_at is not None and time.monotonic() - self._raw_logs_fetched_at < 15:
                 return list(self._raw_logs_cache)
+            request_started = time.monotonic()
             data = await self._graphql(
                 "query GuildGetRawLogs($serverId: ID!) {"
                 " guildGetRawLogs(serverId: $serverId) {"
@@ -722,7 +723,9 @@ class BifrostBackendClient:
                     "data": {"message": item.get("message")},
                 })
             self._raw_logs_cache = normalized
-            self._raw_logs_fetched_at = time.monotonic()
+            # Space request starts by 15 seconds. Timing from completion can
+            # make the next scheduled poll reuse the cache and add a full cycle.
+            self._raw_logs_fetched_at = request_started
             return list(normalized)
 
     async def send_server_broadcast(self, message: str) -> dict[str, Any]:

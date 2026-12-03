@@ -47,7 +47,7 @@ def test_latest_five_distinct_kills_at_same_timestamp():
 def test_old_logs_and_injected_newlines_are_not_shown():
     feed = RollingFeed()
     feed.ingest([], 1000)
-    feed.ingest([kill(900), kill(killer="A\nB"), kill(1100)], 1000)
+    feed.ingest([kill(800), kill(killer="A\nB"), kill(1100)], 1000)
     assert feed.render(1000) == "A B [M1 GARAND] EnemyPlayer"
 
 
@@ -282,4 +282,35 @@ def test_raw_kill_reaches_broadcast_end_to_end(monkeypatch, tmp_path):
         assert client._graphql.call_args.args[1]["input"]["message"] == "[TK] A [RIFLE] B"
         assert cog.diagnostics["server_2"]["recognised_kills"] == 1
         assert cog.diagnostics["server_2"]["recent_kills"] == 1
+    asyncio.run(run())
+
+
+def test_delayed_kill_displays_for_full_window_after_arrival():
+    feed = RollingFeed()
+    feed.ingest([], 1000)
+    feed.ingest([kill(955)], 1001)
+    assert feed.render(1045) == "SoldierOne [M1 GARAND] EnemyPlayer"
+    feed.ingest([kill(955)], 1045)
+    assert feed.render(1046) == ""
+
+
+def test_raw_poll_fetches_again_15_seconds_after_request_start(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+
+    async def run():
+        client = backend()
+
+        async def graphql(query, variables):
+            clock[0] += 2  # Simulate a two-second round trip.
+            return {"guildGetRawLogs": {"success": True, "logs": []}}
+
+        client._graphql = AsyncMock(side_effect=graphql)
+        await client.get_killfeed_logs()
+        clock[0] = 1014.9
+        await client.get_killfeed_logs()
+        assert client._graphql.await_count == 1
+        clock[0] = 1015
+        await client.get_killfeed_logs()
+        assert client._graphql.await_count == 2
     asyncio.run(run())
