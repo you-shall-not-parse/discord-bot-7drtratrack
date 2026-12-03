@@ -47,6 +47,7 @@ EXTENSIONS = (
     "cogs.wardiary",
     "cogs.t17lookup",
     "cogs.t17serveradmin",
+    "cogs.broadcast_killfeed",
     "cogs.applyroletomessage",
     "cogs.hellorleaderboard",
     "cogs.supporters_embed",

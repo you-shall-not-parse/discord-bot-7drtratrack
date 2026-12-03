@@ -427,3 +427,37 @@ including when a deleted index message is recreated. Use `/officer-info` to fetc
 URL if the attachment link expires. The bot needs View Channel, Read Message History, Send Messages,
 Embed Links and Attach Files. Keep `officer_info_state.json` in the data directory
 to reuse the panel across restarts.
+
+## In-game broadcast kill feed
+
+`cogs.broadcast_killfeed` displays recent Bifrost kills in the server broadcast
+banner, for example `SoldierOne [M1 GARAND] EnemyPlayer`. Team kills have a
+`[TK]` prefix. This uses the game's existing banner; its position, font, and
+colour are controlled by HLL, so it cannot reproduce Call of Duty's HUD exactly.
+
+Administrators and members with the server admin role can use:
+
+- `/killfeed action:on server:Public` (or choose `HLLV`)
+- `/killfeed action:status server:Public`
+- `/killfeed action:off server:Public` to stop updates and clear the banner
+
+The server choice defaults to Public. Both servers start disabled. Settings
+persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).
+The cog loads with the bot; restart after deploying to register the command.
+It uses the existing Bifrost credentials, server IDs, and configured API URLs.
+
+Logs are polled every 15 seconds, with a shared backend cache to respect the
+per-server limit. The banner shows the latest five kills, newest first, within
+500 characters. Kills expire after 45 seconds, and an empty feed clears the
+banner on the next successful poll. Startup and re-enabling skip existing logs.
+At busy times only the latest five kills are displayed. API failures are logged
+and retried with backoff; outages can delay expiry and updates.
+
+While enabled, the feed takes over the existing broadcast banner. Disable the
+broadcast rotation in Bifrost's Configuration > Server Messages to prevent it
+overwriting the feed. Turning the feed off clears it; it does not restore a
+previous announcement. Disable the feed with the command before unloading the
+cog or stopping the bot if you want its last banner cleared.
+
+API references: [Send Broadcast](https://developer.bifrostgaming.com/hll/endpoints/send-broadcast)
+and [Get Logs](https://developer.bifrostgaming.com/hll/endpoints/get-logs).

@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections import deque
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from config import MAIN_GUILD_ID
+from data_paths import data_path
+from hll_API_backend import HLLBackendConfigError, HLLBackendError, get_hll_backend_client
+from state_io import atomic_json_dump
+
+
+LOGGER = logging.getLogger(__name__)
+STATE_FILE = data_path("broadcast_killfeed.json")
+SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
+ADMIN_ROLE_ID = 1279832920479109160
+POLL_SECONDS = 15
+DISPLAY_SECONDS = 45
+MAX_LINES = 5
+
+
+def _can_manage(interaction: discord.Interaction) -> bool:
+    return isinstance(interaction.user, discord.Member) and (
+        interaction.user.guild_permissions.administrator
+        or any(role.id == ADMIN_ROLE_ID for role in interaction.user.roles)
+    )
+
+
+def _label(value: Any, limit: int) -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("playerName")
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def format_kill(item: dict[str, Any]) -> str | None:
+    action = str(item.get("action") or "").upper()
+    if action not in {"KILL", "TEAM KILL", "TEAM_KILL", "TEAMKILL"}:
+        return None
+    data = item.get("data")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return None
+    if not isinstance(data, dict):
+        return None
+    killer = _label(data.get("killer"), 28)
+    victim = _label(data.get("victim"), 28)
+    if not killer or not victim:
+        return None
+    weapon = _label(data.get("weapon"), 24) or "KILL"
+    prefix = "[TK] " if action != "KILL" else ""
+    return f"{prefix}{killer} [{weapon}] {victim}"
+
+
+class RollingFeed:
+    def __init__(self) -> None:
+        self.primed = False
+        self.seen: set[str] = set()
+        self.keys: deque[str] = deque()
+        self.lines: deque[tuple[float, str]] = deque(maxlen=MAX_LINES)
+        self.last_sent: str | None = None
+
+    def ingest(self, logs: list[dict[str, Any]], now: float) -> None:
+        for item in sorted(logs, key=lambda item: item.get("timestamp_ms", 0)):
+            # Timestamp alone is not unique: several kills can share a second.
+            key = json.dumps(item, sort_keys=True, ensure_ascii=True)
+            if key in self.seen:
+                continue
+            self.seen.add(key)
+            self.keys.append(key)
+            while len(self.keys) > 4096:
+                self.seen.discard(self.keys.popleft())
+            if not self.primed:
+                continue
+            timestamp = float(item.get("timestamp_ms") or 0) / 1000
+            if not now - DISPLAY_SECONDS < timestamp <= now + POLL_SECONDS:
+                continue
+            line = format_kill(item)
+            if line:
+                self.lines.append((timestamp, line))
+        self.primed = True
+
+    def render(self, now: float) -> str:
+        self.lines = deque(
+            ((stamp, line) for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS),
+            maxlen=MAX_LINES,
+        )
+        # Most recent kill first; each line is bounded so five fit in 500 chars.
+        return "\n".join(line for _, line in reversed(self.lines))[:500]
+
+
+class BroadcastKillfeed(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.enabled: set[str] = set()
+        self.feeds: dict[str, RollingFeed] = {}
+        self.locks = {server: asyncio.Lock() for server in SERVER_LABELS}
+        self.retry_at: dict[str, float] = {}
+        try:
+            with open(STATE_FILE, encoding="utf-8") as handle:
+                state = json.load(handle)
+            if isinstance(state, dict):
+                self.enabled = {server for server in SERVER_LABELS if state.get(server) is True}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            LOGGER.exception("Could not read broadcast kill-feed settings")
+
+    async def cog_load(self) -> None:
+        self.poll.start()
+
+    def cog_unload(self) -> None:
+        self.poll.cancel()
+
+    def _backend(self, server: str):
+        backend = get_hll_backend_client(server)
+        if backend.provider != "bifrost":
+            raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
+        return backend
+
+    async def _tick(self, server: str) -> None:
+        async with self.locks[server]:
+            if server not in self.enabled or time.monotonic() < self.retry_at.get(server, 0):
+                return
+            backend = self._backend(server)
+            feed = self.feeds.setdefault(server, RollingFeed())
+            logs = await backend.get_mapvote_logs()
+            feed.ingest(logs, time.time())
+            message = feed.render(time.time())
+            if message != feed.last_sent:
+                await backend.send_server_broadcast(message)
+                feed.last_sent = message
+
+    @tasks.loop(seconds=POLL_SECONDS)
+    async def poll(self) -> None:
+        for server in SERVER_LABELS:
+            try:
+                await self._tick(server)
+            except HLLBackendError as exc:
+                self.retry_at[server] = time.monotonic() + max(POLL_SECONDS, exc.retry_after or 60)
+                LOGGER.warning("Broadcast kill feed %s: %s", server, exc)
+            except Exception:
+                LOGGER.exception("Broadcast kill feed failed for %s", server)
+
+    @poll.before_loop
+    async def before_poll(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @app_commands.command(name="killfeed", description="Enable, disable or inspect the in-game broadcast kill feed")
+    @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+    @app_commands.check(_can_manage)
+    @app_commands.choices(
+        action=[app_commands.Choice(name=value, value=value) for value in ("on", "off", "status")],
+        server=[app_commands.Choice(name=label, value=key) for key, label in SERVER_LABELS.items()],
+    )
+    async def killfeed(self, interaction: discord.Interaction, action: str, server: str = "server_2") -> None:
+        await interaction.response.defer(ephemeral=True)
+        if server not in SERVER_LABELS or action not in {"on", "off", "status"}:
+            await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
+            return
+        async with self.locks[server]:
+            try:
+                if action != "status":
+                    backend = self._backend(server)
+                    updated = self.enabled.copy()
+                    if action == "on":
+                        if server not in updated:
+                            # Establish a baseline before enabling; never replay old kills.
+                            feed = RollingFeed()
+                            feed.ingest(await backend.get_mapvote_logs(), time.time())
+                            self.feeds[server] = feed
+                        updated.add(server)
+                    else:
+                        await backend.send_server_broadcast("")
+                        updated.discard(server)
+                    atomic_json_dump(STATE_FILE, {key: key in updated for key in SERVER_LABELS})
+                    self.enabled = updated
+                    self.retry_at.pop(server, None)
+                    if action == "off":
+                        self.feeds.pop(server, None)
+            except (HLLBackendError, OSError) as exc:
+                LOGGER.warning("Could not change broadcast kill feed for %s: %s", server, exc)
+                await interaction.followup.send(f"Could not change the kill feed: {exc}", ephemeral=True)
+                return
+            status = "enabled" if server in self.enabled else "disabled"
+            text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
+            if action == "on":
+                text += " Updates every 15 seconds; shows up to five kills for 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+            await interaction.followup.send(text, ephemeral=True)
+
+    async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        if isinstance(error, app_commands.CheckFailure):
+            await interaction.response.send_message("Only server administrators or the server admin role can manage the kill feed.", ephemeral=True)
+            return
+        raise error
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(BroadcastKillfeed(bot))

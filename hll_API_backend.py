@@ -17,6 +17,7 @@ from config.hll_API_config import (
     BIFROST_CLIENT_SECRET_ENV,
     BIFROST_GRAPHQL_URL,
     BIFROST_OAUTH_URL,
+    get_hll_backend_default_server_name,
     get_hll_backend_provider,
     get_hll_backend_server_config,
 )
@@ -55,6 +56,9 @@ class HLLBackendClient(Protocol):
         ...
 
     async def send_mapvote_message_to_all(self, message: str) -> dict[str, Any]:
+        ...
+
+    async def send_server_broadcast(self, message: str) -> dict[str, Any]:
         ...
 
     async def get_available_maps(self) -> list[dict[str, Any]]:
@@ -209,6 +213,9 @@ class CRCONBackendClient:
 
     def _api_key(self) -> str:
         return os.getenv(self.api_key_env, "").strip()
+
+    async def send_server_broadcast(self, message: str) -> dict[str, Any]:
+        raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
 
     def _auth_headers(self) -> dict[str, str]:
         api_key = self._api_key()
@@ -371,6 +378,9 @@ class BifrostBackendClient:
         self._token_lock = asyncio.Lock()
         self._live_players: list[dict[str, Any]] = []
         self._live_players_fetched_at = 0.0
+        self._logs_lock = asyncio.Lock()
+        self._logs_cache: list[dict[str, Any]] = []
+        self._logs_fetched_at: float | None = None
 
         if not self.server_id:
             raise HLLBackendConfigError(
@@ -621,8 +631,18 @@ class BifrostBackendClient:
         return payload if isinstance(payload, dict) else None
 
     async def get_mapvote_logs(self) -> list[dict[str, Any]]:
+        # Share the server's 15-second allowance between all log consumers.
+        async with self._logs_lock:
+            if self._logs_fetched_at is not None and time.monotonic() - self._logs_fetched_at < 15:
+                return list(self._logs_cache)
+            logs = await self._fetch_logs()
+            self._logs_cache = logs
+            self._logs_fetched_at = time.monotonic()
+            return list(logs)
+
+    async def _fetch_logs(self) -> list[dict[str, Any]]:
         query = (
-            "query GuildGetLogs($serverId: ID!, $gameType: String) {"
+            "query GuildGetLogs($serverId: ID!, $gameType: String!) {"
             " guildGetLogs(serverId: $serverId, gameType: $gameType) {"
             " success totalCount error timestamp"
             " logs { action timestamp data }"
@@ -637,8 +657,8 @@ class BifrostBackendClient:
             },
         )
         payload = data.get("guildGetLogs") or {}
-        if not isinstance(payload, dict):
-            return []
+        if not isinstance(payload, dict) or not payload.get("success"):
+            raise HLLBackendError(_extract_error_message(payload))
         if payload.get("error"):
             raise HLLBackendError(str(payload["error"]), retry_after=_extract_retry_after_seconds(payload))
 
@@ -662,6 +682,21 @@ class BifrostBackendClient:
                 }
             )
         return normalized_logs
+
+    async def send_server_broadcast(self, message: str) -> dict[str, Any]:
+        message = message.strip()
+        if len(message) > 500:
+            raise HLLBackendError("Server broadcasts must be at most 500 characters")
+        data = await self._graphql(
+            "mutation GuildSendBroadcast($input: GuildSendBroadcastInput!) {"
+            " guildSendBroadcast(input: $input) { success message broadcast error timestamp }"
+            "}",
+            {"input": {"serverId": self.server_id, "message": message}},
+        )
+        payload = data.get("guildSendBroadcast") or {}
+        if not isinstance(payload, dict) or not payload.get("success"):
+            raise HLLBackendError(_extract_error_message(payload))
+        return payload
 
     async def set_mapvote_rotation(self, map_ids: list[str]) -> dict[str, Any]:
         query = (
@@ -922,7 +957,8 @@ _shared_clients: dict[tuple[str, str], HLLBackendClient] = {}
 
 def get_hll_backend_client(server_name: str | None = None) -> HLLBackendClient:
     provider = get_hll_backend_provider()
-    cache_key = (provider, server_name or "")
+    server_name = server_name or get_hll_backend_default_server_name()
+    cache_key = (provider, server_name)
     cached = _shared_clients.get(cache_key)
     if cached is not None:
         return cached
