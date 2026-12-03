@@ -454,7 +454,11 @@ test for up to 45 seconds, or advances to queued kills after 10 seconds. If the 
 disabled, use `off` with the same server to clear the test. `status` reports
 the last successful log poll, returned log count, recognised and recent kill
 counts, newest log timestamp, queued kill count, kills sent in pages since startup,
-last accepted broadcast, and any last error. Acceptance by Bifrost
+last accepted broadcast, and any last error. It also reports whether polling and
+display schedulers are running, active workers, the last log-request attempt,
+and remaining cooldown times. Status responds without waiting for a network
+worker's server lock and restarts stopped schedulers when the cog is loaded.
+Acceptance by Bifrost
 does not confirm that the banner rendered on a player's screen.
 
 The feed reads `guildGetRawLogs` every 16 seconds (a one-second safety margin
@@ -474,6 +478,13 @@ use a 60-second backoff. Log and broadcast cooldowns are separate, so a raw-log
 limit does not pause already queued pages, and a broadcast limit does not stop
 log polling. Status retains each source's error until that source succeeds.
 Outages can delay expiry and updates.
+Public and HLLV use independently scheduled workers, so a slow request to one
+server does not stop the other. Workers have a 45-second timeout including lock
+waits, record a visible error on timeout, and retain queued kills for retry.
+A watchdog checks every 10 seconds and restarts stopped poll/display schedulers
+without clearing their queues. The shared API client returns rate-limit waits
+longer than five seconds to its caller instead of sleeping inside a request;
+the feed schedules those waits and reports the remaining cooldown in status.
 Newly received kills up to two minutes old are accepted to tolerate Bifrost log
 delivery delay; older incoming events are discarded. Accepted kills do not expire
 while waiting in the queue. Repeated events do not extend display time or join the

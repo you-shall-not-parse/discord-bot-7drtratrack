@@ -384,6 +384,7 @@ class CRCONBackendClient:
 class BifrostBackendClient:
     provider = "bifrost"
     max_rate_limit_retries = 3
+    max_inline_retry_seconds = 5
 
     def __init__(self, server_config: dict[str, Any]) -> None:
         bifrost_server = server_config.get("bifrost") or {}
@@ -455,7 +456,7 @@ class BifrostBackendClient:
 
                 if status_code == 429:
                     retry_after = _extract_retry_after_seconds(payload)
-                    if retry_after is None or attempt >= self.max_rate_limit_retries:
+                    if retry_after is None or retry_after > self.max_inline_retry_seconds or attempt >= self.max_rate_limit_retries:
                         raise HLLBackendError(
                             f"Bifrost OAuth rate limited: {_extract_error_message(payload)}",
                             retry_after=retry_after,
@@ -519,7 +520,7 @@ class BifrostBackendClient:
 
             if status_code == 429:
                 retry_after = _extract_retry_after_seconds(payload)
-                if retry_after is None or attempt >= self.max_rate_limit_retries:
+                if retry_after is None or retry_after > self.max_inline_retry_seconds or attempt >= self.max_rate_limit_retries:
                     raise HLLBackendError(
                         f"Bifrost rate limited: {_extract_error_message(payload)}",
                         retry_after=retry_after,

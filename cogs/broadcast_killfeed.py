@@ -28,6 +28,7 @@ DISPLAY_SECONDS = 45
 PAGE_SECONDS = 10
 MAX_EVENT_AGE_SECONDS = 120
 MAX_LINES = 5
+WORKER_TIMEOUT_SECONDS = 45
 RAW_KILL_RE = re.compile(
     r"^\s*(?:\[[^\]\r\n]*\]\s*)?"
     r"(?P<action>TEAM[ _]?KILL|KILL):\s*"
@@ -140,6 +141,8 @@ class BroadcastKillfeed(commands.Cog):
         self.display_retry_at: dict[str, float] = {}
         self.next_poll_at: dict[str, float] = {}
         self.diagnostics: dict[str, dict[str, Any]] = {}
+        self._workers: dict[tuple[str, bool], asyncio.Task[None]] = {}
+        self._loaded = False
         try:
             with open(STATE_FILE, encoding="utf-8") as handle:
                 state = json.load(handle)
@@ -151,12 +154,60 @@ class BroadcastKillfeed(commands.Cog):
             LOGGER.exception("Could not read broadcast kill-feed settings")
 
     async def cog_load(self) -> None:
-        self.poll.start()
-        self.display.start()
+        self._loaded = True
+        self._ensure_loops()
+        self.watchdog.start()
 
-    def cog_unload(self) -> None:
+    async def cog_unload(self) -> None:
+        self._loaded = False
         self.poll.cancel()
         self.display.cancel()
+        self.watchdog.cancel()
+        for task in self._workers.values():
+            task.cancel()
+        tasks_to_finish = [loop.get_task() for loop in (self.poll, self.display, self.watchdog) if loop.get_task() is not None]
+        await asyncio.gather(*tasks_to_finish, *self._workers.values(), return_exceptions=True)
+        self._workers.clear()
+
+    def _ensure_loops(self) -> None:
+        if not self._loaded:
+            return
+        for name in ("poll", "display"):
+            loop = getattr(self, name)
+            if not loop.is_running():
+                if loop.get_task() is not None:
+                    previous = loop.get_task()
+                    if previous.done() and not previous.cancelled():
+                        previous.exception()
+                    LOGGER.warning("Restarting stopped broadcast kill feed %s scheduler", name)
+                loop.start()
+
+    def _launch_worker(self, server: str, *, display_only: bool = False) -> None:
+        if server not in self.enabled:
+            return
+        key = (server, display_only)
+        previous = self._workers.get(key)
+        if previous is not None and not previous.done():
+            return
+        if previous is not None and not previous.cancelled():
+            # Retrieve any exception so failed tasks are never silent.
+            failure = previous.exception()
+            if failure is not None:
+                LOGGER.error("Broadcast kill feed worker stopped for %s: %r", server, failure)
+        self._workers[key] = asyncio.create_task(
+            self._bounded_tick(server, display_only=display_only),
+            name=f"killfeed:{server}:{'display' if display_only else 'poll'}",
+        )
+
+    async def _bounded_tick(self, server: str, *, display_only: bool = False) -> None:
+        try:
+            async with asyncio.timeout(WORKER_TIMEOUT_SECONDS):
+                await self._run_tick(server, display_only=display_only)
+        except TimeoutError:
+            source = "broadcast" if display_only else "log"
+            error = HLLBackendError(f"{source.capitalize()} worker timed out after {WORKER_TIMEOUT_SECONDS} seconds; retry scheduled")
+            self._record_api_error(server, error, source=source)
+            LOGGER.warning("Broadcast kill feed %s: %s", server, error)
 
     def _backend(self, server: str):
         backend = get_hll_backend_client(server)
@@ -170,6 +221,7 @@ class BroadcastKillfeed(commands.Cog):
                 return
             backend = self._backend(server)
             feed = self.feeds.setdefault(server, RollingFeed())
+            self.diagnostics.setdefault(server, {})["log_attempt"] = time.time()
             try:
                 logs = await backend.get_killfeed_logs()
             except HLLBackendError as exc:
@@ -248,13 +300,25 @@ class BroadcastKillfeed(commands.Cog):
     @tasks.loop(seconds=1)
     async def poll(self) -> None:
         for server in SERVER_LABELS:
-            await self._run_tick(server)
+            self._launch_worker(server)
 
     @tasks.loop(seconds=1)
     async def display(self) -> None:
         # Local checks are cheap; send only changed banners or a due page.
         for server in SERVER_LABELS:
-            await self._run_tick(server, display_only=True)
+            self._launch_worker(server, display_only=True)
+
+    @tasks.loop(seconds=10)
+    async def watchdog(self) -> None:
+        self._ensure_loops()
+
+    @poll.error
+    async def poll_error(self, error: BaseException) -> None:
+        LOGGER.error("Broadcast kill feed poll scheduler stopped", exc_info=(type(error), error, error.__traceback__))
+
+    @display.error
+    async def display_error(self, error: BaseException) -> None:
+        LOGGER.error("Broadcast kill feed display scheduler stopped", exc_info=(type(error), error, error.__traceback__))
 
     @display.before_loop
     async def before_display(self) -> None:
@@ -263,6 +327,46 @@ class BroadcastKillfeed(commands.Cog):
     @poll.before_loop
     async def before_poll(self) -> None:
         await self.bot.wait_until_ready()
+
+    def _status_text(self, server: str) -> str:
+        status = "enabled" if server in self.enabled else "disabled"
+        diagnostic = self.diagnostics.get(server, {})
+        feed = self.feeds.get(server)
+        text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
+        text += "\nLog source: Bifrost raw server logs."
+        text += f"\nKills queued: {len(feed.pending) if feed else 0}; sent in pages since startup: {feed.shown if feed else 0}."
+        text += f"\nSchedulers: polling {'running' if self.poll.is_running() else 'stopped'}, display {'running' if self.display.is_running() else 'stopped'}."
+        busy = [name for display_only, name in ((False, "polling"), (True, "display"))
+                if (task := self._workers.get((server, display_only))) is not None and not task.done()]
+        text += "\nActive workers: " + (", ".join(busy) if busy else "none (idle)") + "."
+        attempt = diagnostic.get("log_attempt")
+        if attempt:
+            text += f"\nLast log request started: <t:{int(attempt)}:R>."
+        now = time.monotonic()
+        log_wait = max(0, self.retry_at.get(server, 0) - now)
+        broadcast_wait = max(0, self.display_retry_at.get(server, 0) - now)
+        if log_wait or broadcast_wait:
+            text += f"\nCooldown remaining: logs {log_wait:.0f}s; broadcast {broadcast_wait:.0f}s."
+        last_poll = diagnostic.get("last_poll")
+        text += f"\nLast successful log poll: <t:{int(last_poll)}:R>." if last_poll else "\nNo successful log poll since startup."
+        if last_poll:
+            text += (
+                f"\nLogs returned: {diagnostic['logs']}; recognised kills/TKs: {diagnostic['recognised_kills']}; "
+                f"within the last {DISPLAY_SECONDS} seconds: {diagnostic['recent_kills']}."
+            )
+            latest = diagnostic.get("latest_log_time")
+            if latest:
+                text += f"\nNewest log entry: <t:{int(latest)}:R>."
+        last_broadcast = diagnostic.get("last_broadcast")
+        if last_broadcast:
+            text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."
+        else:
+            text += "\nNo broadcast accepted since startup."
+        errors = list(dict.fromkeys(str(diagnostic[key]) for key in ("log_error", "broadcast_error", "error") if diagnostic.get(key)))
+        if errors:
+            text += "\nLast error: " + "; ".join(errors)[:500]
+        text += "\nUse `/killfeed action:test` with this server to check a banner without waiting for a kill."
+        return text
 
     @app_commands.command(name="killfeed", description="Enable, disable or inspect the in-game broadcast kill feed")
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
@@ -275,6 +379,11 @@ class BroadcastKillfeed(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         if server not in SERVER_LABELS or action not in {"on", "off", "status", "test"}:
             await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
+            return
+        if action == "status":
+            # A status request must not wait behind a stalled network worker.
+            self._ensure_loops()
+            await interaction.followup.send(self._status_text(server), ephemeral=True)
             return
         async with self.locks[server]:
             try:
@@ -326,30 +435,6 @@ class BroadcastKillfeed(commands.Cog):
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
                 text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
-            if action == "status":
-                diagnostic = self.diagnostics.get(server, {})
-                text += "\nLog source: Bifrost raw server logs."
-                feed = self.feeds.get(server)
-                text += f"\nKills queued: {len(feed.pending) if feed else 0}; sent in pages since startup: {feed.shown if feed else 0}."
-                last_poll = diagnostic.get("last_poll")
-                text += f"\nLast successful log poll: <t:{int(last_poll)}:R>." if last_poll else "\nNo successful log poll since startup."
-                if last_poll:
-                    text += (
-                        f"\nLogs returned: {diagnostic['logs']}; recognised kills/TKs: {diagnostic['recognised_kills']}; "
-                        f"within the last {DISPLAY_SECONDS} seconds: {diagnostic['recent_kills']}."
-                    )
-                    latest = diagnostic.get("latest_log_time")
-                    if latest:
-                        text += f"\nNewest log entry: <t:{int(latest)}:R>."
-                last_broadcast = diagnostic.get("last_broadcast")
-                if last_broadcast:
-                    text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."
-                else:
-                    text += "\nNo broadcast accepted since startup."
-                errors = list(dict.fromkeys(str(diagnostic[key]) for key in ("log_error", "broadcast_error", "error") if diagnostic.get(key)))
-                if errors:
-                    text += "\nLast error: " + "; ".join(errors)[:500]
-                text += "\nUse `/killfeed action:test` with this server to check a banner without waiting for a kill."
             await interaction.followup.send(text, ephemeral=True)
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:

@@ -3,6 +3,7 @@ import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import hll_API_backend as backend_module
 
 from cogs import broadcast_killfeed as module
 from cogs.broadcast_killfeed import BroadcastKillfeed, RollingFeed, format_kill
@@ -523,4 +524,119 @@ def test_broadcast_cooldown_does_not_stop_log_polling(monkeypatch, tmp_path):
         assert client.get_killfeed_logs.await_count == 2
         assert client.send_server_broadcast.await_count == 1
         assert cog.diagnostics["server_2"]["broadcast_error"] == "limited"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation,retry", [("oauth", 1800), ("graphql", 120)])
+def test_long_api_cooldowns_are_returned_without_sleeping(monkeypatch, operation, retry):
+    client = backend()
+    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
+    payload = {"errors": [{"message": "Rate limited", "extensions": {"retryAfter": retry}}]}
+    response = Mock(status_code=429)
+    monkeypatch.setattr(backend_module.requests, "post", Mock(return_value=response))
+    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: payload)
+    sleep = AsyncMock()
+    monkeypatch.setattr(backend_module.asyncio, "sleep", sleep)
+
+    async def run():
+        if operation == "graphql":
+            client._get_access_token = AsyncMock(return_value="test-token")
+        with pytest.raises(HLLBackendError) as failure:
+            if operation == "oauth":
+                await client._get_access_token()
+            else:
+                await client._graphql("query { test }", {})
+        assert failure.value.retry_after == retry
+        sleep.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_hung_request_times_out_releases_lock_and_keeps_queue(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(module, "WORKER_TIMEOUT_SECONDS", 0.02)
+
+    async def run():
+        async def stalled():
+            await asyncio.Event().wait()
+
+        client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(side_effect=stalled),
+                      send_server_broadcast=AsyncMock())
+        monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.ingest([], 1000)
+        feed.ingest([kill()], 1000)
+        cog.feeds["server_2"] = feed
+        await cog._bounded_tick("server_2")
+        assert "timed out" in cog.diagnostics["server_2"]["log_error"]
+        assert not cog.locks["server_2"].locked()
+        assert len(feed.pending) == 1
+        cog.retry_at.clear()
+        cog.next_poll_at.clear()
+        client.get_killfeed_logs.side_effect = None
+        client.get_killfeed_logs.return_value = []
+        await cog._bounded_tick("server_2")
+        assert feed.shown == 1
+        assert cog.diagnostics["server_2"]["log_error"] is None
+    asyncio.run(run())
+
+
+def test_stalled_hllv_worker_does_not_block_public(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+
+    async def run():
+        async def stalled():
+            await asyncio.Event().wait()
+
+        public = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]), send_server_broadcast=AsyncMock())
+        hllv = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(side_effect=stalled), send_server_broadcast=AsyncMock())
+        monkeypatch.setattr(module, "get_hll_backend_client", lambda server: public if server == "server_2" else hllv)
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.update(("server_2", "hllv"))
+        cog._launch_worker("hllv")
+        cog._launch_worker("server_2")
+        await asyncio.wait_for(cog._workers["server_2", False], timeout=0.5)
+        assert cog.diagnostics["server_2"]["last_poll"]
+        assert not cog._workers["hllv", False].done()
+        assert "running" not in cog._status_text("server_2")  # Schedulers were not started in this test.
+        await cog.cog_unload()
+        assert not cog._workers
+    asyncio.run(run())
+
+
+def test_status_responds_while_worker_holds_server_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        async with cog.locks["server_2"]:
+            await asyncio.wait_for(BroadcastKillfeed.killfeed.callback(cog, interaction, "status"), timeout=0.1)
+        text = interaction.followup.send.call_args.args[0]
+        assert "Schedulers:" in text
+        assert "Active workers:" in text
+    asyncio.run(run())
+
+
+def test_watchdog_restarts_stopped_scheduler_without_resetting_feed(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+
+    async def run():
+        cog = BroadcastKillfeed(Mock(wait_until_ready=AsyncMock()))
+        feed = RollingFeed()
+        feed.shown = 22
+        cog.feeds["server_2"] = feed
+        await cog.cog_load()
+        cog.watchdog.cancel()
+        await asyncio.gather(cog.watchdog.get_task(), return_exceptions=True)
+        original = cog.poll.get_task()
+        cog.poll.cancel()
+        await asyncio.gather(original, return_exceptions=True)
+        assert not cog.poll.is_running()
+        await cog.watchdog.coro(cog)
+        assert cog.poll.is_running()
+        assert cog.poll.get_task() is not original
+        assert cog.feeds["server_2"].shown == 22
+        await cog.cog_unload()
     asyncio.run(run())
