@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import deque
 from typing import Any
@@ -24,6 +25,14 @@ ADMIN_ROLE_ID = 1279832920479109160
 POLL_SECONDS = 15
 DISPLAY_SECONDS = 45
 MAX_LINES = 5
+RAW_KILL_RE = re.compile(
+    r"^\s*(?:\[[^\]\r\n]*\]\s*)?"
+    r"(?P<action>TEAM[ _]?KILL|KILL):\s*"
+    r"(?P<killer>.+?)\([^()\r\n]+/[^()\r\n]*\)\s*->\s*"
+    r"(?P<victim>.+?)\([^()\r\n]+/[^()\r\n]*\)\s+with\s+"
+    r"(?P<weapon>[^\r\n]+)\s*$",
+    re.IGNORECASE,
+)
 
 
 def _can_manage(interaction: discord.Interaction) -> bool:
@@ -43,15 +52,21 @@ def _label(value: Any, limit: int) -> str:
 
 def format_kill(item: dict[str, Any]) -> str | None:
     action = str(item.get("action") or "").upper()
-    if action not in {"KILL", "TEAM KILL", "TEAM_KILL", "TEAMKILL"}:
-        return None
     data = item.get("data")
     if isinstance(data, str):
         try:
             data = json.loads(data)
         except ValueError:
-            return None
+            data = {"message": data}
     if not isinstance(data, dict):
+        return None
+    raw = data.get("message")
+    if isinstance(raw, str):
+        match = RAW_KILL_RE.fullmatch(raw)
+        if match:
+            data = match.groupdict()
+            action = data["action"].upper()
+    if action not in {"KILL", "TEAM KILL", "TEAM_KILL", "TEAMKILL"}:
         return None
     killer = _label(data.get("killer"), 28)
     victim = _label(data.get("victim"), 28)
@@ -135,11 +150,12 @@ class BroadcastKillfeed(commands.Cog):
                 return
             backend = self._backend(server)
             feed = self.feeds.setdefault(server, RollingFeed())
-            logs = await backend.get_mapvote_logs()
+            logs = await backend.get_killfeed_logs()
             diagnostic = self.diagnostics.setdefault(server, {})
             diagnostic.update(
                 last_poll=time.time(),
                 logs=len(logs),
+                latest_log_time=max((float(item.get("timestamp_ms") or 0) / 1000 for item in logs), default=0),
                 recognised_kills=sum(format_kill(item) is not None for item in logs),
                 recent_kills=sum(
                     format_kill(item) is not None
@@ -212,7 +228,7 @@ class BroadcastKillfeed(commands.Cog):
                         if server not in updated:
                             # Establish a baseline before enabling; never replay old kills.
                             feed = RollingFeed()
-                            feed.ingest(await backend.get_mapvote_logs(), time.time())
+                            feed.ingest(await backend.get_killfeed_logs(), time.time())
                             self.feeds[server] = feed
                         updated.add(server)
                     else:
@@ -234,6 +250,7 @@ class BroadcastKillfeed(commands.Cog):
                 text += " Updates every 15 seconds; shows up to five kills for 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
             if action == "status":
                 diagnostic = self.diagnostics.get(server, {})
+                text += "\nLog source: Bifrost raw server logs."
                 last_poll = diagnostic.get("last_poll")
                 text += f"\nLast successful log poll: <t:{int(last_poll)}:R>." if last_poll else "\nNo successful log poll since startup."
                 if last_poll:
@@ -241,6 +258,9 @@ class BroadcastKillfeed(commands.Cog):
                         f"\nLogs returned: {diagnostic['logs']}; recognised kills/TKs: {diagnostic['recognised_kills']}; "
                         f"within the last {DISPLAY_SECONDS} seconds: {diagnostic['recent_kills']}."
                     )
+                    latest = diagnostic.get("latest_log_time")
+                    if latest:
+                        text += f"\nNewest log entry: <t:{int(latest)}:R>."
                 last_broadcast = diagnostic.get("last_broadcast")
                 if last_broadcast:
                     text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."

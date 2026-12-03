@@ -453,11 +453,12 @@ waiting for a real kill. It does not enable the feed. An enabled feed keeps the
 test for up to 45 seconds, unless newer kills push it out. If the feed is
 disabled, use `off` with the same server to clear the test. `status` reports
 the last successful log poll, returned log count, recognised and recent kill
-counts, last accepted broadcast, and any last error. Acceptance by Bifrost
+counts, newest log timestamp, last accepted broadcast, and any last error. Acceptance by Bifrost
 does not confirm that the banner rendered on a player's screen.
 
-Logs are polled every 15 seconds, with a shared backend cache to respect the
-per-server limit. The banner shows the latest five kills, newest first, within
+The feed reads `guildGetRawLogs` every 15 seconds and parses the original RCON
+kill and team-kill messages. It uses a separate cache from processed map-vote
+logs and respects the raw endpoint's per-server limit. The banner shows the latest five kills, newest first, within
 500 characters. Kills expire after 45 seconds, and an empty feed clears the
 banner on the next successful poll. Startup and re-enabling skip existing logs.
 At busy times only the latest five kills are displayed. API failures are logged
@@ -470,4 +471,4 @@ previous announcement. Disable the feed with the command before unloading the
 cog or stopping the bot if you want its last banner cleared.
 
 API references: [Send Broadcast](https://developer.bifrostgaming.com/hll/endpoints/send-broadcast)
-and [Get Logs](https://developer.bifrostgaming.com/hll/endpoints/get-logs).
+and [Get Raw Logs](https://developer.bifrostgaming.com/hll/endpoints/get-raw-logs).
