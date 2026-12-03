@@ -209,6 +209,35 @@ def _iso_to_timestamp_ms(value: str | None) -> int:
         return 0
 
 
+def _bifrost_auth_rejection(status_code: int, payload: Any) -> str | None:
+    if status_code == 401:
+        return _extract_error_message(payload)
+    if not isinstance(payload, dict):
+        return None
+    operation_results = payload.get("data")
+    if isinstance(operation_results, dict):
+        # Never replay a mutation if any operation may already have succeeded.
+        if any(value is not None and (not isinstance(value, dict) or value.get("success") is not False)
+               for value in operation_results.values()):
+            return None
+    candidates = [payload]
+    if isinstance(payload.get("errors"), list):
+        candidates.extend(item for item in payload["errors"] if isinstance(item, dict))
+    if isinstance(operation_results, dict):
+        candidates.extend(value for value in operation_results.values() if isinstance(value, dict))
+    for item in candidates:
+        message = _extract_error_message(item)
+        extensions = item.get("extensions")
+        code = extensions.get("code") if isinstance(extensions, dict) else None
+        lowered = message.casefold()
+        if code == "UNAUTHENTICATED" or any(text in lowered for text in (
+            "no access token provided", "invalid access token", "access token expired",
+            "access token has expired", "jwt expired",
+        )):
+            return message
+    return None
+
+
 def _infer_rotation_game_mode(map_id: str) -> str:
     normalized = str(map_id or "").strip().casefold()
     if "offensive" in normalized:
@@ -501,22 +530,33 @@ class BifrostBackendClient:
 
         payload: Any = None
         refreshed_expired_token = False
-        for attempt in range(1, self.max_rate_limit_retries + 1):
+        # Reserve one extra attempt for an explicit pre-execution auth rejection.
+        for attempt in range(1, self.max_rate_limit_retries + 2):
             access_token = await self._get_access_token()
             try:
                 status_code, payload = await asyncio.to_thread(do_request, access_token)
             except requests.RequestException as exc:
                 raise HLLBackendError(f"Bifrost request failed: {exc}") from exc
 
-            # A cached token can be revoked or expire before its advertised
-            # lifetime. Refresh it once and replay only the rejected request;
-            # a 401 is returned before GraphQL executes the operation.
-            if status_code == 401 and not refreshed_expired_token:
-                logger.warning("bifrost_graphql_unauthorized refreshing_access_token")
-                self._access_token = None
-                self._access_token_expires_at = 0.0
-                refreshed_expired_token = True
-                continue
+            # GraphQL can return explicit token rejections with HTTP 200 or
+            # endpoint-level success:false. Replay only rejected operations.
+            auth_error = _bifrost_auth_rejection(status_code, payload)
+            if auth_error is not None:
+                if not refreshed_expired_token:
+                    logger.warning(
+                        "bifrost_graphql_auth_rejected http_status=%s graphql_host=%s refreshing_access_token",
+                        status_code, urllib.parse.urlparse(self.graphql_url).netloc,
+                    )
+                    # A concurrent request may already have refreshed it.
+                    if self._access_token == access_token:
+                        self._access_token = None
+                        self._access_token_expires_at = 0.0
+                    refreshed_expired_token = True
+                    continue
+                raise HLLBackendError(
+                    f"Bifrost authentication rejected the replacement token "
+                    f"(HTTP {status_code}, host {urllib.parse.urlparse(self.graphql_url).netloc}): {auth_error}"
+                )
 
             if status_code == 429:
                 retry_after = _extract_retry_after_seconds(payload)

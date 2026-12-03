@@ -485,6 +485,12 @@ A watchdog checks every 10 seconds and restarts stopped poll/display schedulers
 without clearing their queues. The shared API client returns rate-limit waits
 longer than five seconds to its caller instead of sleeping inside a request;
 the feed schedules those waits and reports the remaining cooldown in status.
+The shared Bifrost client refreshes a rejected OAuth token once for HTTP 401
+or explicit authentication failures in a GraphQL response body, including
+`success:false` endpoint results. It retries only when no operation may have
+succeeded. A second rejection is surfaced with the HTTP status and configured
+API host; token values and client secrets are not logged. An explicit server
+permission failure does not trigger a refresh.
 Newly received kills up to two minutes old are accepted to tolerate Bifrost log
 delivery delay; older incoming events are discarded. Accepted kills do not expire
 while waiting in the queue. Repeated events do not extend display time or join the

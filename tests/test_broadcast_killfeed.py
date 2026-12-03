@@ -640,3 +640,77 @@ def test_watchdog_restarts_stopped_scheduler_without_resetting_feed(monkeypatch,
         assert cog.feeds["server_2"].shown == 22
         await cog.cog_unload()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,payload", [
+    (401, {"message": "Unauthorized"}),
+    (200, {"errors": [{"message": "No access token provided. This endpoint requires a Guild OAuth2 access token."}]}),
+    (200, {"data": {"guildGetRawLogs": {"success": False, "error": "No access token provided."}}}),
+    (200, {"errors": [{"message": "Authentication required", "extensions": {"code": "UNAUTHENTICATED"}}]}),
+])
+def test_auth_rejection_refreshes_once_and_sends_new_bearer_header(monkeypatch, caplog, status, payload):
+    client = backend()
+    client.max_rate_limit_retries = 1
+    client._access_token = "old-test-token"
+    client._access_token_expires_at = module.time.time() + 3600
+    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
+    success = {"data": {"guildGetRawLogs": {"success": True, "logs": []}}}
+    post = Mock(side_effect=[
+        Mock(status_code=status, payload=payload),
+        Mock(status_code=200, payload={"access_token": "fresh-test-token", "expires_in": 3600}),
+        Mock(status_code=200, payload=success),
+    ])
+    monkeypatch.setattr(backend_module.requests, "post", post)
+    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
+
+    async def run():
+        assert await client._graphql("query { guildGetRawLogs }", {}) == success["data"]
+        calls = post.call_args_list
+        assert len(calls) == 3
+        assert calls[0].kwargs["headers"]["Authorization"] == "Bearer old-test-token"
+        assert calls[1].args[0] == client.oauth_url
+        assert calls[2].kwargs["headers"]["Authorization"] == "Bearer fresh-test-token"
+        assert "old-test-token" not in caplog.text
+        assert "fresh-test-token" not in caplog.text
+        assert "test-secret" not in caplog.text
+    asyncio.run(run())
+
+
+def test_replacement_token_rejection_stops_without_refresh_loop(monkeypatch):
+    client = backend()
+    client._access_token = "old-test-token"
+    client._access_token_expires_at = module.time.time() + 3600
+    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
+    rejected = {"errors": [{"message": "No access token provided."}]}
+    post = Mock(side_effect=[
+        Mock(status_code=200, payload=rejected),
+        Mock(status_code=200, payload={"access_token": "fresh-test-token", "expires_in": 3600}),
+        Mock(status_code=200, payload=rejected),
+    ])
+    monkeypatch.setattr(backend_module.requests, "post", post)
+    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
+
+    async def run():
+        with pytest.raises(HLLBackendError, match="authentication rejected the replacement token"):
+            await client._graphql("query { guildGetRawLogs }", {})
+        assert post.call_count == 3
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,payload", [
+    (403, {"message": "You do not own this server"}),
+    (200, {"data": {"guildSendBroadcast": {"success": True}}, "errors": [{"message": "No access token provided."}]}),
+])
+def test_permission_errors_and_partial_success_are_not_replayed(monkeypatch, status, payload):
+    client = backend()
+    client._get_access_token = AsyncMock(return_value="test-token")
+    post = Mock(return_value=Mock(status_code=status, payload=payload))
+    monkeypatch.setattr(backend_module.requests, "post", post)
+    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
+
+    async def run():
+        with pytest.raises(HLLBackendError):
+            await client._graphql("mutation { guildSendBroadcast }", {})
+        assert post.call_count == 1
+        assert client._get_access_token.await_count == 1
+    asyncio.run(run())
