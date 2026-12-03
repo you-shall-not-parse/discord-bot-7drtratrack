@@ -450,24 +450,36 @@ It uses the existing Bifrost credentials, server IDs, and configured API URLs.
 If no banner appears, use `test` on the same server you are playing on. This
 sends a sample directly and reports whether Bifrost accepted it, without
 waiting for a real kill. It does not enable the feed. An enabled feed keeps the
-test for up to 45 seconds, unless newer kills push it out. If the feed is
+test for up to 45 seconds, or advances to queued kills after 10 seconds. If the feed is
 disabled, use `off` with the same server to clear the test. `status` reports
 the last successful log poll, returned log count, recognised and recent kill
-counts, newest log timestamp, last accepted broadcast, and any last error. Acceptance by Bifrost
+counts, newest log timestamp, queued kill count, kills sent in pages since startup,
+last accepted broadcast, and any last error. Acceptance by Bifrost
 does not confirm that the banner rendered on a player's screen.
 
 The feed reads `guildGetRawLogs` every 15 seconds and parses the original RCON
 kill and team-kill messages. It uses a separate cache from processed map-vote
-logs and respects the raw endpoint's per-server limit. The banner shows the latest five kills, newest first, within
-500 characters. Newly received kills stay for 45 seconds after receipt, and an empty feed clears the
-banner on the next successful poll. Startup and re-enabling skip existing logs.
-At busy times only the latest five kills are displayed. API failures are logged
-and retried with backoff; outages can delay expiry and updates.
+logs and respects the raw endpoint's per-server limit. Recognised kills are queued
+in arrival order, oldest first within each returned batch. The banner shows up to
+five kills per page within 500 characters. While kills are waiting, pages advance
+every 10 seconds independently of log polling. The final page stays for 45 seconds
+after being sent and is then cleared. A burst of 12 kills appears as pages of
+five, five, and two; excess kills are not discarded at the five-line limit.
+Pages leave the queue only when Bifrost accepts the broadcast. Failed sends retain
+the waiting kills for retry. API failures are logged and retried with backoff;
+outages can delay expiry and updates.
 Newly received kills up to two minutes old are accepted to tolerate Bifrost log
-delivery delay; older events are discarded. Repeated events do not extend their
-display time. The 15-second API limit and Bifrost's own log delivery delay still
+delivery delay; older incoming events are discarded. Accepted kills do not expire
+while waiting in the queue. Repeated events do not extend display time or join the
+queue again. Queue capacity is not capped: sustained arrivals above five kills
+per 10 seconds build a backlog, visible in `status`. Queue contents are in memory;
+restarting, unloading, or turning the feed off discards pending pages. Startup and
+re-enabling skip existing logs. The 15-second API limit and Bifrost's own log delivery delay still
 apply. The raw-log cache measures its interval from request start so a slow
 response does not cause the next scheduled poll to reuse the previous result.
+At sustained activity, log polling and page sends use about 600 API calls per
+hour per server, before other bot features and retries; the guild's combined
+request budget and any server-provided retry delays still apply.
 
 While enabled, the feed takes over the existing broadcast banner. Disable the
 broadcast rotation in Bifrost's Configuration > Server Messages to prevent it

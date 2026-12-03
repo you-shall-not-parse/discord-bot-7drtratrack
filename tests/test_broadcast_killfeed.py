@@ -29,19 +29,31 @@ def test_startup_deduplication_and_expiry():
     feed.ingest([kill()], 1000)
     assert feed.render(1000) == ""
     feed.ingest([kill(), kill(1001)], 1001)
+    feed.acknowledge(1001)
     feed.ingest([kill(1001)], 1002)
     assert feed.render(1002).count("M1 GARAND") == 1
     assert feed.render(1046) == ""
 
 
-def test_latest_five_distinct_kills_at_same_timestamp():
+def test_burst_is_shown_in_pages_without_discarding_kills():
     feed = RollingFeed()
     feed.ingest([], 1000)
     feed.ingest([kill(killer=f"Player{i}") for i in range(9)], 1000)
     lines = feed.render(1000).splitlines()
     assert len(lines) == 5
-    assert lines[0].startswith("Player8")
+    assert lines[0].startswith("Player0")
     assert lines[-1].startswith("Player4")
+    assert len(feed.pending) == 9  # Preview does not consume a page.
+    feed.acknowledge(1000)
+    assert len(feed.pending) == 4
+    assert feed.render(1009).splitlines() == lines
+    second_page = feed.render(1010).splitlines()
+    assert len(second_page) == 4
+    assert second_page[0].startswith("Player5")
+    assert second_page[-1].startswith("Player8")
+    feed.acknowledge(1010)
+    assert not feed.pending
+    assert feed.shown == 9
 
 
 def test_old_logs_and_injected_newlines_are_not_shown():
@@ -289,6 +301,7 @@ def test_delayed_kill_displays_for_full_window_after_arrival():
     feed = RollingFeed()
     feed.ingest([], 1000)
     feed.ingest([kill(955)], 1001)
+    feed.acknowledge(1001)
     assert feed.render(1045) == "SoldierOne [M1 GARAND] EnemyPlayer"
     feed.ingest([kill(955)], 1045)
     assert feed.render(1046) == ""
@@ -313,4 +326,127 @@ def test_raw_poll_fetches_again_15_seconds_after_request_start(monkeypatch):
         clock[0] = 1015
         await client.get_killfeed_logs()
         assert client._graphql.await_count == 2
+    asyncio.run(run())
+
+
+def test_twelve_kills_all_reach_banner_without_extra_log_polls(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    clock = [1000]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+                  send_server_broadcast=AsyncMock())
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        await cog._tick("server_2")
+        client.get_killfeed_logs.return_value = [kill(killer=f"Player{i}") for i in range(12)]
+        await cog._tick("server_2")
+        feed = cog.feeds["server_2"]
+        assert len(feed.pending) == 7
+        for stamp in (1001, 1009, 1010, 1011, 1020):
+            clock[0] = stamp
+            await cog._display_tick("server_2")
+        pages = [call.args[0] for call in client.send_server_broadcast.await_args_list if call.args[0]]
+        assert [len(page.splitlines()) for page in pages] == [5, 5, 2]
+        assert [line.split(" [")[0] for page in pages for line in page.splitlines()] == [f"Player{i}" for i in range(12)]
+        assert feed.shown == 12
+        assert not feed.pending
+        assert client.get_killfeed_logs.await_count == 2
+        clock[0] = 1065
+        await cog._display_tick("server_2")
+        client.send_server_broadcast.assert_awaited_with("")
+    asyncio.run(run())
+
+
+def test_failed_page_send_preserves_queue_for_retry(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(module.time, "time", lambda: 1000)
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down")))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.ingest([], 1000)
+        feed.ingest([kill(killer=f"Player{i}") for i in range(12)], 1000)
+        cog.feeds["server_2"] = feed
+        expected = feed.render(1000)
+        with pytest.raises(HLLBackendError, match="down"):
+            await cog._display_tick("server_2")
+        assert len(feed.pending) == 12
+        assert feed.shown == 0
+        assert feed.last_sent is None
+        client.send_server_broadcast.side_effect = None
+        await cog._display_tick("server_2")
+        client.send_server_broadcast.assert_awaited_with(expected)
+        assert len(feed.pending) == 7
+        assert feed.shown == 5
+    asyncio.run(run())
+
+
+def test_waiting_kills_do_not_expire_and_new_kills_join_end():
+    feed = RollingFeed()
+    feed.ingest([], 1000)
+    first = [kill(killer=f"Player{i}") for i in range(12)]
+    feed.ingest(first, 1000)
+    feed.acknowledge(1000)
+    feed.ingest(first + [kill(1001, killer="NewPlayer")], 1001)
+    assert len(feed.pending) == 8
+    feed.acknowledge(1300)
+    remaining = feed.render(1310).splitlines()
+    assert [line.split(" [")[0] for line in remaining] == ["Player10", "Player11", "NewPlayer"]
+    feed.acknowledge(1310)
+    assert feed.shown == 13
+    assert not feed.pending
+
+
+def test_identical_looking_pages_are_sent_as_distinct_batches(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    clock = [1010]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock())
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.ingest([], 1000)
+        feed.ingest([kill(1000 + i) for i in range(10)], 1010)
+        cog.feeds["server_2"] = feed
+        await cog._display_tick("server_2")
+        clock[0] = 1020
+        await cog._display_tick("server_2")
+        assert client.send_server_broadcast.await_count == 2
+        assert feed.shown == 10
+        assert not feed.pending
+    asyncio.run(run())
+
+
+def test_slow_send_does_not_use_up_page_display_time(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    clock = [1000]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+
+    async def send(message):
+        clock[0] += 20
+
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=send))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.ingest([], 1000)
+        feed.ingest([kill(killer=f"Player{i}") for i in range(6)], 1000)
+        cog.feeds["server_2"] = feed
+        await cog._display_tick("server_2")
+        assert feed.page_started == 1020
+        clock[0] = 1029
+        await cog._display_tick("server_2")
+        assert client.send_server_broadcast.await_count == 1
     asyncio.run(run())

@@ -6,6 +6,7 @@ import logging
 import re
 import time
 from collections import deque
+from itertools import islice
 from typing import Any
 
 import discord
@@ -24,6 +25,7 @@ SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
 ADMIN_ROLE_ID = 1279832920479109160
 POLL_SECONDS = 15
 DISPLAY_SECONDS = 45
+PAGE_SECONDS = 10
 MAX_EVENT_AGE_SECONDS = 120
 MAX_LINES = 5
 RAW_KILL_RE = re.compile(
@@ -83,7 +85,10 @@ class RollingFeed:
         self.primed = False
         self.seen: set[str] = set()
         self.keys: deque[str] = deque()
-        self.lines: deque[tuple[float, str]] = deque(maxlen=MAX_LINES)
+        self.lines: deque[tuple[float, str]] = deque()
+        self.pending: deque[str] = deque()
+        self.page_started = 0.0
+        self.shown = 0
         self.last_sent: str | None = None
 
     def ingest(self, logs: list[dict[str, Any]], now: float) -> None:
@@ -103,18 +108,26 @@ class RollingFeed:
                 continue
             line = format_kill(item)
             if line:
-                # Bifrost may deliver a kill after much of its display time
-                # has elapsed. Retain new arrivals for the full display window.
-                self.lines.append((now, line))
+                self.pending.append(line)
         self.primed = True
 
+    def page_due(self, now: float) -> bool:
+        return bool(self.pending) and (not self.lines or now >= self.page_started + PAGE_SECONDS)
+
     def render(self, now: float) -> str:
-        self.lines = deque(
-            ((stamp, line) for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS),
-            maxlen=MAX_LINES,
-        )
-        # Most recent kill first; each line is bounded so five fit in 500 chars.
-        return "\n".join(line for _, line in reversed(self.lines))[:500]
+        # Preview only: queued events are removed after a successful API send.
+        if self.page_due(now):
+            return "\n".join(islice(self.pending, MAX_LINES))
+        return "\n".join(line for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS)
+
+    def acknowledge(self, now: float) -> None:
+        if self.page_due(now):
+            page = [self.pending.popleft() for _ in range(min(MAX_LINES, len(self.pending)))]
+            self.lines = deque((now, line) for line in page)
+            self.page_started = now
+            self.shown += len(page)
+        else:
+            self.lines = deque((stamp, line) for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS)
 
 
 class BroadcastKillfeed(commands.Cog):
@@ -137,9 +150,11 @@ class BroadcastKillfeed(commands.Cog):
 
     async def cog_load(self) -> None:
         self.poll.start()
+        self.display.start()
 
     def cog_unload(self) -> None:
         self.poll.cancel()
+        self.display.cancel()
 
     def _backend(self, server: str):
         backend = get_hll_backend_client(server)
@@ -168,25 +183,56 @@ class BroadcastKillfeed(commands.Cog):
                 error=None,
             )
             feed.ingest(logs, time.time())
-            message = feed.render(time.time())
-            if message != feed.last_sent:
-                await backend.send_server_broadcast(message)
-                feed.last_sent = message
-                diagnostic["last_broadcast"] = time.time()
-                diagnostic["banner_lines"] = len(message.splitlines())
+            await self._show_feed(server, backend, feed)
+
+    async def _show_feed(self, server: str, backend: Any, feed: RollingFeed) -> None:
+        now = time.time()
+        message = feed.render(now)
+        if message != feed.last_sent or feed.page_due(now):
+            await backend.send_server_broadcast(message)
+            # No other operation can change the queue while this server is locked.
+            feed.acknowledge(time.time())
+            feed.last_sent = message
+            self.diagnostics.setdefault(server, {}).update(
+                last_broadcast=time.time(), banner_lines=len(message.splitlines()), error=None,
+            )
+
+    async def _display_tick(self, server: str) -> None:
+        async with self.locks[server]:
+            if server not in self.enabled or time.monotonic() < self.retry_at.get(server, 0):
+                return
+            feed = self.feeds.get(server)
+            if feed is not None:
+                await self._show_feed(server, self._backend(server), feed)
+
+    async def _run_tick(self, server: str, *, display_only: bool = False) -> None:
+        try:
+            if display_only:
+                await self._display_tick(server)
+            else:
+                await self._tick(server)
+        except HLLBackendError as exc:
+            self.diagnostics.setdefault(server, {})["error"] = str(exc)
+            self.retry_at[server] = time.monotonic() + max(POLL_SECONDS, exc.retry_after or 60)
+            LOGGER.warning("Broadcast kill feed %s: %s", server, exc)
+        except Exception:
+            self.diagnostics.setdefault(server, {})["error"] = "Unexpected error; see bot.log.txt"
+            LOGGER.exception("Broadcast kill feed failed for %s", server)
 
     @tasks.loop(seconds=POLL_SECONDS)
     async def poll(self) -> None:
         for server in SERVER_LABELS:
-            try:
-                await self._tick(server)
-            except HLLBackendError as exc:
-                self.diagnostics.setdefault(server, {})["error"] = str(exc)
-                self.retry_at[server] = time.monotonic() + max(POLL_SECONDS, exc.retry_after or 60)
-                LOGGER.warning("Broadcast kill feed %s: %s", server, exc)
-            except Exception:
-                self.diagnostics.setdefault(server, {})["error"] = "Unexpected error; see bot.log.txt"
-                LOGGER.exception("Broadcast kill feed failed for %s", server)
+            await self._run_tick(server)
+
+    @tasks.loop(seconds=1)
+    async def display(self) -> None:
+        # Local checks are cheap; send only changed banners or a due page.
+        for server in SERVER_LABELS:
+            await self._run_tick(server, display_only=True)
+
+    @display.before_loop
+    async def before_display(self) -> None:
+        await self.bot.wait_until_ready()
 
     @poll.before_loop
     async def before_poll(self) -> None:
@@ -213,13 +259,14 @@ class BroadcastKillfeed(commands.Cog):
                     feed = self.feeds.setdefault(server, RollingFeed())
                     feed.lines.clear()
                     feed.lines.append((time.time(), message))
+                    feed.page_started = time.time()
                     feed.last_sent = message
                     self.diagnostics.setdefault(server, {}).update(
                         last_broadcast=time.time(), banner_lines=1, error=None,
                     )
                     await interaction.followup.send(
                         f"Bifrost accepted the test banner for {SERVER_LABELS[server]}. Check that game server now. "
-                        "An enabled feed keeps the test for up to 45 seconds, unless new kills push it out. "
+                        "An enabled feed keeps the test for up to 45 seconds, or advances to queued kills after 10 seconds. "
                         "If the feed is disabled, use `/killfeed action:off` with the same server to clear the test.",
                         ephemeral=True,
                     )
@@ -250,10 +297,12 @@ class BroadcastKillfeed(commands.Cog):
             status = "enabled" if server in self.enabled else "disabled"
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
-                text += " Updates every 15 seconds; shows up to five kills for 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+                text += " Polls logs every 15 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
             if action == "status":
                 diagnostic = self.diagnostics.get(server, {})
                 text += "\nLog source: Bifrost raw server logs."
+                feed = self.feeds.get(server)
+                text += f"\nKills queued: {len(feed.pending) if feed else 0}; sent in pages since startup: {feed.shown if feed else 0}."
                 last_poll = diagnostic.get("last_poll")
                 text += f"\nLast successful log poll: <t:{int(last_poll)}:R>." if last_poll else "\nNo successful log poll since startup."
                 if last_poll:
