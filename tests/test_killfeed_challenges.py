@@ -112,7 +112,7 @@ def test_new_match_resets_all_challenges_but_keeps_earned_vip():
     assert not feed.tracker.rewarded
     assert not feed.kill_counts
     assert len(feed.vip_awards) == 1
-    assert len(feed.rules_pending) == 1
+    assert len(feed.rules_pending) == len(rules_messages(feed.award))
     ingest(feed, event(1011))
     assert len(feed.vip_awards) == 2
 
@@ -134,10 +134,10 @@ def test_rules_fit_endpoint_and_describe_only_selected_challenges():
     joined = " ".join(messages).lower()
     assert "comeback" not in joined and "longest streak" not in joined
     assert "weapon specialist" not in joined
-    assert "7-kill streak" in joined
-    assert "2 kills/5s" in joined
+    assert "kill streak - 7 enemy kills without dying" in joined
+    assert "quick double - 2 enemy kills within 5 seconds" in joined
     assert "one prize/player/match" in joined
-    assert len(messages) == 1
+    assert len(messages) > 1
     assert len(rules_messages({"kills": 50})) == 1
     verbose = {name: {**settings, "target": 10000} for name, settings in DEFAULT_CHALLENGES.items()}
     assert all(len(message) <= 200 for message in rules_messages({"challenges": verbose}))
@@ -148,8 +148,9 @@ def test_rules_put_each_challenge_on_its_own_line_including_35_kill_target():
     messages = rules_messages({"challenges": challenges})
     assert all(len(message) <= 200 for message in messages)
     lines = [line for message in messages for line in message.splitlines()]
-    for rule in ("First blood", "7-kill streak", "2 kills/5s", "3 pistol kills",
-                 "First melee kill", "First to 35 kills"):
+    for rule in ("First blood - First Enemy kill", "Kill streak - 7 enemy kills without dying",
+                 "Quick double - 2 enemy kills within 5 seconds", "Sidearm showdown - 3 pistol kills",
+                 "Melee champion - First enemy melee kill", "Kill Target - First to 35 enemy kills"):
         assert rule in lines
     assert all(";" not in message and "\\n" not in message for message in messages)
 
@@ -258,10 +259,10 @@ def test_rules_test_sends_real_endpoint_shape_without_granting_vip(monkeypatch, 
         assert "guildSendMessageToAll(input: $input)" in query
         assert variables["input"]["serverId"] == "test-server"
         assert len(variables["input"]["message"]) <= 200
-        assert "\n7-kill streak\n" in variables["input"]["message"]
+        assert "\nFirst blood - First Enemy kill\n" in variables["input"]["message"]
         assert not cog.vip_awards
         assert not cog.enabled
-        assert not cog.feeds["server_2"].rules_pending
+        assert len(cog.feeds["server_2"].rules_pending) == len(rules_messages(cog.awards["server_2"])) - 1
     asyncio.run(run())
 
 

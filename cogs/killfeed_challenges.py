@@ -65,12 +65,12 @@ def load_award(value: Any) -> dict[str, Any] | None:
 def challenge_rule(name: str, settings: dict[str, Any]) -> str:
     target = settings["target"]
     return {
-        "first_blood": "First blood: first enemy kill",
-        "kills": f"Kill target: first to {target} enemy kills",
-        "kill_streak": f"Kill streak: {target} enemy kills without dying",
-        "quick_double": "Quick double: 2 enemy kills within 5 seconds",
-        "sidearm": f"Sidearm showdown: {target} pistol kills",
-        "melee": "Melee champion: first enemy melee kill",
+        "first_blood": "First blood - First Enemy kill",
+        "kills": f"Kill Target - First to {target} enemy kills",
+        "kill_streak": f"Kill streak - {target} enemy kills without dying",
+        "quick_double": "Quick double - 2 enemy kills within 5 seconds",
+        "sidearm": f"Sidearm showdown - {target} pistol kills",
+        "melee": "Melee champion - First enemy melee kill",
     }[name]
 
 
@@ -86,12 +86,7 @@ def rules_messages(award: dict[str, Any] | None) -> list[str]:
     messages = []
     current = prefix
     for name, settings in challenges.items():
-        target = settings["target"]
-        rule = {
-            "first_blood": "First blood", "kills": f"First to {target} kills",
-            "kill_streak": f"{target}-kill streak", "quick_double": "2 kills/5s",
-            "sidearm": f"{target} pistol kills", "melee": "First melee kill",
-        }[name]
+        rule = challenge_rule(name, settings)
         if len(months) > 1:
             rule += f" ({settings['months']}mo VIP)"
         separator = "" if current == prefix else "\n"

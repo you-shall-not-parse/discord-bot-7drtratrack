@@ -138,7 +138,7 @@ def test_award_command_persists_per_server_and_can_disable(monkeypatch, tmp_path
         award = {"kills": 50}
         assert BroadcastKillfeed(Mock()).awards == {"hllv": award}
         assert cog.feeds["hllv"].award == award
-        assert "first to 50 enemy kills" in cog._status_text("hllv")
+        assert "First to 50 enemy kills" in cog._status_text("hllv")
         assert "Awards: disabled" in cog._status_text("server_2")
         await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", awards=False)
         assert not BroadcastKillfeed(Mock()).awards
