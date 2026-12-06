@@ -6,10 +6,13 @@ import logging
 import re
 import time
 from collections import deque
+from datetime import datetime, timezone
 from itertools import islice
+from pathlib import Path
 from typing import Any
 
 import discord
+from dateutil.relativedelta import relativedelta
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -115,6 +118,8 @@ class RollingFeed:
         self.award: dict[str, Any] | None = None
         self.award_won = False
         self.announcements: deque[str] = deque()
+        # Rewards survive match changes, unlike the old match's display queue.
+        self.vip_awards: deque[dict[str, Any]] = deque()
 
     def start_match(self, timestamp: float) -> None:
         self.match_started = timestamp
@@ -127,8 +132,6 @@ class RollingFeed:
         self.award_won = False
         if self.primed:
             message = WELCOME_MESSAGE
-            if self.award:
-                message += f"\nFirst to {self.award['kills']} kills wins: {self.award['message']}"
             self.announcements.append(message)
 
     def ingest(self, logs: list[dict[str, Any]], now: float) -> None:
@@ -160,8 +163,16 @@ class RollingFeed:
                     if self.award and not self.award_won and self.kill_counts[identity] >= self.award["kills"]:
                         self.award_won = True
                         if self.primed:
+                            self.vip_awards.append({
+                                "match_started": self.match_started,
+                                "player_id": str(data.get("killer_id") or data.get("killerId") or "").strip(),
+                                "player_name": _label(data.get("killer"), 128),
+                                "kills": self.award["kills"],
+                                "expires_at": (datetime.fromtimestamp(timestamp, timezone.utc)
+                                               + relativedelta(months=3)).timestamp(),
+                            })
                             self.announcements.append(
-                                f"{killer} is first to {self.award['kills']} kills! Award: {self.award['message']}"
+                                f"{killer}, congrats on reaching {self.award['kills']} kills"
                             )
             if not self.primed:
                 continue
@@ -208,6 +219,22 @@ class BroadcastKillfeed(commands.Cog):
         self.diagnostics: dict[str, dict[str, Any]] = {}
         self._workers: dict[tuple[str, bool], asyncio.Task[None]] = {}
         self._loaded = False
+        self.vip_state_file = Path(STATE_FILE).with_name("broadcast_killfeed_vip_awards.json")
+        self.vip_awards: dict[str, dict[str, Any]] = {}
+        self.vip_retry_at: dict[str, float] = {}
+        self._vip_state_error: str | None = None
+        try:
+            with self.vip_state_file.open(encoding="utf-8") as handle:
+                rewards = json.load(handle)
+            if not isinstance(rewards, dict) or any(not isinstance(value, dict) for value in rewards.values()):
+                raise ValueError("Invalid VIP reward state")
+            self.vip_awards = rewards
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            # Avoid replacing an unreadable ledger and losing outstanding rewards.
+            self._vip_state_error = f"Could not read VIP reward state: {exc}"
+            LOGGER.exception("Could not read kill-feed VIP rewards")
         try:
             with open(STATE_FILE, encoding="utf-8") as handle:
                 state = json.load(handle)
@@ -218,9 +245,8 @@ class BroadcastKillfeed(commands.Cog):
                     for server in SERVER_LABELS:
                         award = awards.get(server)
                         if (isinstance(award, dict) and type(award.get("kills")) is int
-                                and award["kills"] > 0 and isinstance(award.get("message"), str)
-                                and _label(award["message"], 200)):
-                            self.awards[server] = {"kills": award["kills"], "message": _label(award["message"], 200)}
+                                and 1 <= award["kills"] <= 10000):
+                            self.awards[server] = {"kills": award["kills"]}
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
@@ -256,7 +282,11 @@ class BroadcastKillfeed(commands.Cog):
                 loop.start()
 
     def _launch_worker(self, server: str, *, display_only: bool = False) -> None:
-        if server not in self.enabled:
+        pending_rewards = display_only and (
+            bool(self.feeds.get(server) and self.feeds[server].vip_awards)
+            or any(reward.get("server") == server and not reward.get("done") for reward in self.vip_awards.values())
+        )
+        if server not in self.enabled and not pending_rewards:
             return
         key = (server, display_only)
         previous = self._workers.get(key)
@@ -316,7 +346,50 @@ class BroadcastKillfeed(commands.Cog):
                 log_error=None,
             )
             feed.ingest(logs, time.time())
+            self._save_new_vip_awards(server, feed)
             await self._show_feed(server, backend, feed)
+
+    def _save_new_vip_awards(self, server: str, feed: RollingFeed) -> None:
+        if not feed.vip_awards:
+            return
+        try:
+            if self._vip_state_error:
+                raise OSError(self._vip_state_error)
+            updated = self.vip_awards.copy()
+            for reward in feed.vip_awards:
+                key = f"{server}:{reward['match_started']}"
+                updated.setdefault(key, {**reward, "server": server, "done": False})
+            atomic_json_dump(self.vip_state_file, updated)
+            self.vip_awards = updated
+            feed.vip_awards.clear()
+            self.diagnostics.setdefault(server, {})["vip_error"] = None
+        except OSError as exc:
+            self.diagnostics.setdefault(server, {})["vip_error"] = str(exc)
+            LOGGER.warning("Could not save kill-feed VIP reward for %s: %s", server, exc)
+
+    async def _grant_pending_vip(self, server: str, backend: Any) -> None:
+        if self._vip_state_error:
+            return
+        for key, reward in self.vip_awards.items():
+            if reward.get("server") != server or reward.get("done"):
+                continue
+            if time.monotonic() < self.vip_retry_at.get(key, 0):
+                continue
+            try:
+                if not reward.get("player_id"):
+                    raise HLLBackendError("Winner's platform ID is missing from the kill log; VIP cannot be granted by name")
+                await backend.grant_vip_until(reward["player_id"], reward["player_name"], reward["expires_at"])
+                updated = {**self.vip_awards, key: {**reward, "done": True}}
+                atomic_json_dump(self.vip_state_file, updated)
+                self.vip_awards = updated
+                self.diagnostics.setdefault(server, {}).update(vip_error=None, last_vip_player=reward["player_name"])
+            except (HLLBackendError, OSError) as exc:
+                delay = exc.retry_after if isinstance(exc, HLLBackendError) else None
+                self.vip_retry_at[key] = time.monotonic() + max(1, delay if delay is not None else 60)
+                self.diagnostics.setdefault(server, {})["vip_error"] = str(exc)
+                LOGGER.warning("Kill-feed VIP reward for %s failed: %s", server, exc)
+            # One reward per tick keeps broadcasts and polling responsive.
+            return
 
     async def _show_feed(self, server: str, backend: Any, feed: RollingFeed) -> None:
         if time.monotonic() < self.display_retry_at.get(server, 0):
@@ -339,11 +412,15 @@ class BroadcastKillfeed(commands.Cog):
 
     async def _display_tick(self, server: str) -> None:
         async with self.locks[server]:
-            if server not in self.enabled:
-                return
             feed = self.feeds.get(server)
             if feed is not None:
-                await self._show_feed(server, self._backend(server), feed)
+                self._save_new_vip_awards(server, feed)
+            try:
+                if feed is not None and server in self.enabled:
+                    await self._show_feed(server, self._backend(server), feed)
+            finally:
+                if any(reward.get("server") == server and not reward.get("done") for reward in self.vip_awards.values()):
+                    await self._grant_pending_vip(server, self._backend(server))
 
     def _record_api_error(self, server: str, exc: HLLBackendError, *, source: str) -> None:
         delay = max(1.0, exc.retry_after) if exc.retry_after is not None else 60.0
@@ -409,8 +486,14 @@ class BroadcastKillfeed(commands.Cog):
         text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
         text += "\nLog source: Bifrost raw server logs."
         award = self.awards.get(server)
-        text += (f"\nAward: first to {award['kills']} kills wins {award['message']}."
+        text += (f"\nAward: congratulate the first player to {award['kills']} kills and grant 3 months of VIP on this server."
                  if award else "\nAwards: disabled.")
+        pending_vip = sum(reward.get("server") == server and not reward.get("done") for reward in self.vip_awards.values())
+        text += f"\nVIP rewards pending: {pending_vip}."
+        if diagnostic.get("last_vip_player"):
+            text += f"\nLast VIP reward processed: {diagnostic['last_vip_player']}."
+        if self._vip_state_error:
+            text += f"\nVIP reward storage error: {self._vip_state_error}."
         text += f"\nKills queued: {len(feed.pending) if feed else 0}; sent in pages since startup: {feed.shown if feed else 0}."
         text += f"\nSchedulers: polling {'running' if self.poll.is_running() else 'stopped'}, display {'running' if self.display.is_running() else 'stopped'}."
         busy = [name for display_only, name in ((False, "polling"), (True, "display"))
@@ -439,7 +522,7 @@ class BroadcastKillfeed(commands.Cog):
             text += f"\nLast accepted broadcast: <t:{int(last_broadcast)}:R> ({diagnostic['banner_lines']} lines)."
         else:
             text += "\nNo broadcast accepted since startup."
-        errors = list(dict.fromkeys(str(diagnostic[key]) for key in ("log_error", "broadcast_error", "error") if diagnostic.get(key)))
+        errors = list(dict.fromkeys(str(diagnostic[key]) for key in ("log_error", "broadcast_error", "vip_error", "error") if diagnostic.get(key)))
         if errors:
             text += "\nLast error: " + "; ".join(errors)[:500]
         text += "\nUse `/killfeed action:test` with this server to check a banner without waiting for a kill."
@@ -453,37 +536,32 @@ class BroadcastKillfeed(commands.Cog):
         server=[app_commands.Choice(name=label, value=key) for key, label in SERVER_LABELS.items()],
     )
     @app_commands.describe(
-        award_kills="First player to this many enemy kills wins (use with action:on)",
-        award_message="Prize or award text (use with award_kills)",
+        award_kills="First to this many enemy kills earns 3 months of VIP (use with action:on)",
         awards="Enable configured awards or disable them (use with action:on)",
     )
     async def killfeed(
         self, interaction: discord.Interaction, action: str, server: str = "server_2",
         award_kills: app_commands.Range[int, 1, 10000] | None = None,
-        award_message: app_commands.Range[str, 1, 200] | None = None,
         awards: bool | None = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         if server not in SERVER_LABELS or action not in {"on", "off", "status", "test"}:
             await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
             return
-        configuring = award_kills is not None or award_message is not None or awards is not None
+        configuring = award_kills is not None or awards is not None
         if configuring and action != "on":
             await interaction.followup.send("Use action:on to configure awards.", ephemeral=True)
             return
         updated_awards = self.awards.copy()
-        if (award_kills is None) != (award_message is None) or (award_message is not None and not award_message.strip()):
-            await interaction.followup.send("Provide both award_kills and a non-empty award_message.", ephemeral=True)
-            return
         if awards is False:
             if award_kills is not None:
-                await interaction.followup.send("Enable awards when providing a kill target and award message.", ephemeral=True)
+                await interaction.followup.send("Enable awards when providing a kill target.", ephemeral=True)
                 return
             updated_awards.pop(server, None)
         elif award_kills is not None:
-            updated_awards[server] = {"kills": award_kills, "message": _label(award_message, 200)}
+            updated_awards[server] = {"kills": award_kills}
         elif awards is True and server not in updated_awards:
-            await interaction.followup.send("Provide award_kills and award_message to enable awards.", ephemeral=True)
+            await interaction.followup.send("Provide award_kills to enable awards.", ephemeral=True)
             return
         if action == "status":
             # A status request must not wait behind a stalled network worker.
@@ -524,6 +602,8 @@ class BroadcastKillfeed(commands.Cog):
                         updated.add(server)
                     else:
                         await backend.send_server_broadcast("")
+                        if server in self.feeds:
+                            self._save_new_vip_awards(server, self.feeds[server])
                         updated.discard(server)
                     state = {key: key in updated for key in SERVER_LABELS}
                     if updated_awards:
@@ -536,7 +616,7 @@ class BroadcastKillfeed(commands.Cog):
                     self.retry_at.pop(server, None)
                     self.display_retry_at.pop(server, None)
                     self.next_poll_at.pop(server, None)
-                    if action == "off":
+                    if action == "off" and not (self.feeds.get(server) and self.feeds[server].vip_awards):
                         self.feeds.pop(server, None)
             except (HLLBackendError, OSError) as exc:
                 self.diagnostics.setdefault(server, {})["error"] = str(exc)
@@ -548,7 +628,7 @@ class BroadcastKillfeed(commands.Cog):
             if action == "on":
                 text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
                 award = self.awards.get(server)
-                text += (f" Award: first to {award['kills']} enemy kills wins {award['message']}."
+                text += (f" Award: congratulate the first player to {award['kills']} enemy kills and grant 3 months of VIP on this server."
                          if award else " Awards disabled.")
             await interaction.followup.send(text, ephemeral=True)
 

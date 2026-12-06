@@ -441,18 +441,31 @@ Administrators and members with the server admin role can use:
 - `/killfeed action:status server:Public`
 - `/killfeed action:test server:Public` to send a sample kill/TK banner immediately
 - `/killfeed action:off server:Public` to stop updates and clear the banner
-- `/killfeed action:on server:Public award_kills:50 award_message:One week of VIP`
-  to announce a custom prize for the first player to 50 enemy kills each match
+- `/killfeed action:on server:Public award_kills:50`
+  to congratulate the first player to 50 enemy kills each match and give them
+  three months of VIP on that game server
 - `/killfeed action:on server:Public awards:false` to disable awards
 
 Award settings are optional and saved separately for each server. Omitting them
-keeps the current settings. Provide both `award_kills` (1 to 10,000) and
-`award_message` (up to 200 characters) when setting or changing an award.
+keeps the current settings. Set `award_kills` (1 to 10,000) to choose the target;
+no custom award message is needed.
 `status` shows the configured award. Configure it before the next match starts;
 team kills do not count, and only the first player to reach the target wins.
-The feed announces the prize alongside the welcome and then announces the winner
-in a separate banner before the next kill page. Awards are announcements;
-staff must grant the prize themselves.
+The feed announces the winner in a separate banner before the next kill page:
+`PlayerName, congrats on reaching 50 kills`.
+It also grants three calendar months of VIP through Bifrost, using the winner's
+platform ID from the kill log. The expiry is calculated from the winning kill;
+Bifrost accepts whole days, so it rounds up to cover that date. Existing VIP
+that lasts longer (or has no expiry) is preserved. This covers the server where
+the player won. Rewards require a platform ID; names alone are never used to
+guess an account. The congratulations banner does not confirm VIP succeeded.
+
+Earned VIP rewards are saved in `data/broadcast_killfeed_vip_awards.json` (under
+`BOT_DATA_DIR` when configured), retried after API failures, and resumed after
+restarts, even if the feed has since been disabled. Keep this file when deploying.
+Retries retain the original expiry and check existing VIP before granting, to
+avoid extending it again after a lost response. `status` shows pending rewards,
+the last processed winner, and VIP errors separately from broadcast errors.
 
 The server choice defaults to Public. Both servers start disabled. Settings
 persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).

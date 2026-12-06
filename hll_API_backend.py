@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -798,6 +799,46 @@ class BifrostBackendClient:
         if not isinstance(payload, dict) or not payload.get("success"):
             raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
         return payload
+
+    async def grant_vip_until(self, player_id: str, player_name: str, expires_at: float) -> None:
+        """Ensure VIP lasts until the reward deadline without shortening existing VIP."""
+        if not player_id.strip() or not player_name.strip():
+            raise HLLBackendError("A platform ID and player name are required for VIP")
+        if expires_at <= time.time():
+            return
+        data = await self._graphql(
+            "query GuildGetVips($serverId: ID!) { guildGetVips(serverId: $serverId) {"
+            " success error vips { playerId vipExpiresAt vipActive } } }",
+            {"serverId": self.server_id},
+        )
+        payload = data.get("guildGetVips") or {}
+        if not isinstance(payload, dict) or not payload.get("success") or payload.get("error"):
+            raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
+        if not isinstance(payload.get("vips"), list):
+            raise HLLBackendError("Bifrost VIP response did not contain a VIP list")
+        for vip in payload["vips"]:
+            if not isinstance(vip, dict) or str(vip.get("playerId")) != player_id or vip.get("vipActive") is False:
+                continue
+            # Leave indefinite or unknown existing expiry untouched, too.
+            expiry = vip.get("vipExpiresAt")
+            if not expiry:
+                return
+            existing = _iso_to_timestamp_ms(str(expiry)) / 1000
+            if not existing:
+                raise HLLBackendError("Could not read existing VIP expiry; reward will be retried")
+            if existing >= expires_at:
+                return
+        remaining = expires_at - time.time()
+        if remaining <= 0:
+            return
+        data = await self._graphql(
+            "mutation AddVip($input: GuildAddVipInput!) { guildAddVip(input: $input) { success error timestamp } }",
+            {"input": {"serverId": self.server_id, "playerId": player_id,
+                       "playerName": player_name, "vipDuration": math.ceil(remaining / 86400)}},
+        )
+        payload = data.get("guildAddVip") or {}
+        if not isinstance(payload, dict) or not payload.get("success") or payload.get("error"):
+            raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
 
     async def set_mapvote_rotation(self, map_ids: list[str]) -> dict[str, Any]:
         query = (
