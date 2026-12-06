@@ -904,8 +904,8 @@ class BifrostBackendClient:
             },
         )
         payload = data.get("guildSendMessageToAll") or {}
-        if not isinstance(payload, dict) or not payload.get("success"):
-            raise HLLBackendError(_extract_error_message(payload))
+        if not isinstance(payload, dict) or not payload.get("success") or payload.get("error"):
+            raise HLLBackendError(_extract_error_message(payload), retry_after=_extract_retry_after_seconds(payload))
         payload.setdefault("_provider", self.provider)
         return payload
 

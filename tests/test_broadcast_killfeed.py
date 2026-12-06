@@ -97,7 +97,8 @@ def test_welcome_and_award_retry_without_consuming_kills(monkeypatch, tmp_path):
     clock = [1001.0]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down", retry_after=1)))
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down", retry_after=1)),
+                  send_mapvote_message_to_all=AsyncMock(return_value={"playersNotified": 1}))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -137,7 +138,7 @@ def test_award_command_persists_per_server_and_can_disable(monkeypatch, tmp_path
         award = {"kills": 50}
         assert BroadcastKillfeed(Mock()).awards == {"hllv": award}
         assert cog.feeds["hllv"].award == award
-        assert "first player to 50 kills" in cog._status_text("hllv")
+        assert "first to 50 enemy kills" in cog._status_text("hllv")
         assert "Awards: disabled" in cog._status_text("server_2")
         await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", awards=False)
         assert not BroadcastKillfeed(Mock()).awards

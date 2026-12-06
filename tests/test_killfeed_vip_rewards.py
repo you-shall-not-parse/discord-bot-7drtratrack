@@ -166,6 +166,7 @@ def test_vip_grant_runs_even_if_broadcast_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", tmp_path / "settings.json")
     monkeypatch.setattr(module.time, "time", lambda: NOW)
     client = Mock(provider="bifrost", grant_vip_until=AsyncMock(),
+                  send_mapvote_message_to_all=AsyncMock(return_value={"playersNotified": 1}),
                   send_server_broadcast=AsyncMock(side_effect=HLLBackendError("broadcast down")))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
     cog = BroadcastKillfeed(Mock())

@@ -444,16 +444,67 @@ Administrators and members with the server admin role can use:
 - `/killfeed action:on server:Public award_kills:50`
   to congratulate the first player to 50 enemy kills each match and give them
   three months of VIP on that game server
+- `/killfeed action:on server:Public challenge:all` to enable all five mini challenges
+- `/killfeed action:rules_test server:Public` to send the configured challenge
+  rules through `guildSendMessageToAll` immediately, without awarding VIP
 - `/killfeed action:on server:Public awards:false` to disable awards
+
+Mini challenges default to three calendar months of VIP for the first eligible
+winner of each challenge, with a maximum of one prize per player per match:
+
+| Slash-command challenge | Default win condition |
+| --- | --- |
+| `first_blood` | First enemy kill of the match |
+| `kill_streak` | 7 enemy kills without dying |
+| `quick_double` | 2 enemy kills within 5 seconds |
+| `sidearm` | 3 pistol kills |
+| `melee` | First enemy melee kill |
+
+`challenge:all` adds these five to any existing kill-target award; it preserves
+existing targets and prizes. On loading saved settings, the old five-kill streak
+default becomes seven, and weapon specialist is removed. Other custom streak
+targets and prize durations are retained.
+Players who have already won a prize cannot claim another challenge that match;
+unclaimed challenges remain open to other players. If one kill completes multiple
+challenges, priority is first blood, kill target, streak, quick double, sidearm,
+then melee. Team kills and suicides earn no progress.
+Deaths (including being team-killed or suicide) reset kill streaks. Sidearm
+recognition uses the supported pistol names in the logs; melee recognition uses
+knife, shovel, spade, Feldspaten and machete names.
+
+To adjust one challenge without replacing the others:
+
+- `/killfeed action:on challenge:kill_streak award_kills:8 vip_months:1`
+- `/killfeed action:on challenge:sidearm award_kills:3 vip_months:3`
+- `/killfeed action:on challenge:all vip_months:3`
+
+Targets range from 1 to 10,000, and `vip_months` from 1 to 12. First blood and
+melee always require one kill; quick double always requires two in five seconds.
+Omitting `challenge` while setting `award_kills` updates the original total-kill
+target, preserving any configured mini challenges.
+
+At a new match start, the welcome remains in the normal kill-feed banner, and
+the active challenges and VIP prizes are also sent via `guildSendMessageToAll`.
+Bifrost describes this as a moderator chat message, separate from the broadcast
+overlay. Default rules fit in a single message; longer custom rules are split
+into messages of at most 200 characters, sent at least six seconds apart. Rules
+messages expire after two minutes or at the next match start, so old rules do
+not keep appearing later in the match. Empty-server deliveries and API failures
+are retried within that window. `status` shows rules messages waiting, the last
+accepted rules message, and any delivery errors. `rules_test` uses the same
+delivery path and works without waiting for a new match. A lost API response
+can cause a repeated message on retry; Bifrost does not offer idempotent delivery.
 
 Award settings are optional and saved separately for each server. Omitting them
 keeps the current settings. Set `award_kills` (1 to 10,000) to choose the target;
 no custom award message is needed.
-`status` shows the configured award. Configure it before the next match starts;
+`status` shows the configured challenges. Configure them before the next match starts;
 team kills do not count, and only the first player to reach the target wins.
 The feed announces the winner in a separate banner before the next kill page:
 `PlayerName, congrats on reaching 50 kills`.
-It also grants three calendar months of VIP through Bifrost, using the winner's
+Mini-challenge winners get `PlayerName, congrats on winning ChallengeName!`.
+The feed also grants the configured VIP duration (three calendar months by
+default) through Bifrost, using the winner's
 platform ID from the kill log. The expiry is calculated from the winning kill;
 Bifrost accepts whole days, so it rounds up to cover that date. Existing VIP
 that lasts longer (or has no expiry) is preserved. This covers the server where
@@ -466,6 +517,13 @@ restarts, even if the feed has since been disabled. Keep this file when deployin
 Retries retain the original expiry and check existing VIP before granting, to
 avoid extending it again after a lost response. `status` shows pending rewards,
 the last processed winner, and VIP errors separately from broadcast errors.
+The reward ledger also enforces the one-prize-per-player limit after restarts.
+
+Automated checks on Ubuntu (these simulate Bifrost and grant no real VIP):
+
+```bash
+./.venv/bin/python -m pytest tests/test_broadcast_killfeed.py tests/test_killfeed_vip_rewards.py tests/test_killfeed_challenges.py -q
+```
 
 The server choice defaults to Public. Both servers start disabled. Settings
 persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).
