@@ -143,6 +143,17 @@ def test_rules_fit_endpoint_and_describe_only_selected_challenges():
     assert all(len(message) <= 200 for message in rules_messages({"challenges": verbose}))
 
 
+def test_rules_put_each_challenge_on_its_own_line_including_35_kill_target():
+    challenges = {**DEFAULT_CHALLENGES, "kills": {"target": 35, "months": 3}}
+    messages = rules_messages({"challenges": challenges})
+    assert all(len(message) <= 200 for message in messages)
+    lines = [line for message in messages for line in message.splitlines()]
+    for rule in ("First blood", "7-kill streak", "2 kills/5s", "3 pistol kills",
+                 "First melee kill", "First to 35 kills"):
+        assert rule in lines
+    assert all(";" not in message and "\\n" not in message for message in messages)
+
+
 def test_rules_pace_retry_zero_players_and_do_not_repeat_success(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", tmp_path / "settings.json")
     clock = [1000.0]
@@ -247,6 +258,7 @@ def test_rules_test_sends_real_endpoint_shape_without_granting_vip(monkeypatch, 
         assert "guildSendMessageToAll(input: $input)" in query
         assert variables["input"]["serverId"] == "test-server"
         assert len(variables["input"]["message"]) <= 200
+        assert "\n7-kill streak\n" in variables["input"]["message"]
         assert not cog.vip_awards
         assert not cog.enabled
         assert not cog.feeds["server_2"].rules_pending

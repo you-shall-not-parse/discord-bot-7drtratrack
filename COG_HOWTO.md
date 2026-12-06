@@ -486,7 +486,8 @@ target, preserving any configured mini challenges.
 At a new match start, the welcome remains in the normal kill-feed banner, and
 the active challenges and VIP prizes are also sent via `guildSendMessageToAll`.
 Bifrost describes this as a moderator chat message, separate from the broadcast
-overlay. Default rules fit in a single message; longer custom rules are split
+overlay. Each challenge is sent on its own line, with actual newline characters
+in the message. Default rules fit in a single message; longer custom rules are split
 into messages of at most 200 characters, sent at least six seconds apart. Rules
 messages expire after two minutes or at the next match start, so old rules do
 not keep appearing later in the match. Empty-server deliveries and API failures

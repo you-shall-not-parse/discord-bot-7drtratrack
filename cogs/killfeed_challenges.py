@@ -80,9 +80,9 @@ def rules_messages(award: dict[str, Any] | None) -> list[str]:
     if not challenges:
         return []
     months = {settings["months"] for settings in challenges.values()}
-    prize = f"{next(iter(months))} months VIP! " if len(months) == 1 else "VIP challenges! "
-    prefix = f"7DR: {prize}Enemy kills only. One prize/player/match. "
-    suffix = " | discord.gg/7DR"
+    prize = f"{next(iter(months))} months VIP!" if len(months) == 1 else "VIP challenges!"
+    prefix = f"7DR: {prize}\nEnemy kills only. One prize/player/match.\n"
+    suffix = "\ndiscord.gg/7DR"
     messages = []
     current = prefix
     for name, settings in challenges.items():
@@ -94,7 +94,7 @@ def rules_messages(award: dict[str, Any] | None) -> list[str]:
         }[name]
         if len(months) > 1:
             rule += f" ({settings['months']}mo VIP)"
-        separator = "" if current == prefix else "; "
+        separator = "" if current == prefix else "\n"
         if len(current + separator + rule + suffix) > 200:
             messages.append(current + suffix)
             current = prefix
