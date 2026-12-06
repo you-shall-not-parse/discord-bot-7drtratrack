@@ -441,6 +441,18 @@ Administrators and members with the server admin role can use:
 - `/killfeed action:status server:Public`
 - `/killfeed action:test server:Public` to send a sample kill/TK banner immediately
 - `/killfeed action:off server:Public` to stop updates and clear the banner
+- `/killfeed action:on server:Public award_kills:50 award_message:One week of VIP`
+  to announce a custom prize for the first player to 50 enemy kills each match
+- `/killfeed action:on server:Public awards:false` to disable awards
+
+Award settings are optional and saved separately for each server. Omitting them
+keeps the current settings. Provide both `award_kills` (1 to 10,000) and
+`award_message` (up to 200 characters) when setting or changing an award.
+`status` shows the configured award. Configure it before the next match starts;
+team kills do not count, and only the first player to reach the target wins.
+The feed announces the prize alongside the welcome and then announces the winner
+in a separate banner before the next kill page. Awards are announcements;
+staff must grant the prize themselves.
 
 The server choice defaults to Public. Both servers start disabled. Settings
 persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).
@@ -470,6 +482,14 @@ five kills per page within 500 characters. While kills are waiting, pages advanc
 every 10 seconds independently of log polling. The final page stays for 45 seconds
 after being sent and is then cleared. A burst of 12 kills appears as pages of
 five, five, and two; excess kills are not discarded at the five-line limit.
+When a match-start log arrives, the feed clears the previous match's queued
+kills, displayed page, and award progress. Its first banner is
+`Welcome to 7DR! this is our kill feed, join us at discord.gg/7DR`.
+New-match kills wait behind this welcome banner and advance after 10 seconds.
+Delayed logs from before that match start are ignored. Enabling the feed or
+restarting the bot establishes a baseline without replaying old banners or
+awards. Award tracking requires a match-start marker in the logs; if the current
+match's start is unavailable, tracking begins with the next observed match.
 Pages leave the queue only when Bifrost accepts the broadcast. Failed sends retain
 the waiting kills for retry. Rate-limit delays are read from structured errors or
 the endpoint's plain-text "Please wait N seconds" response; the local scheduler

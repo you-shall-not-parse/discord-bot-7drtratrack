@@ -15,6 +15,154 @@ def kill(stamp=1000, killer="SoldierOne", **extra):
             "data": {"killer": killer, "victim": "EnemyPlayer", "weapon": "M1 GARAND"}, **extra}
 
 
+def match_start(stamp=1000):
+    return {"timestamp_ms": stamp * 1000, "data": {"message": "[0 sec (1000)] MATCH START Carentan Warfare"}}
+
+
+def test_new_match_discards_old_pages_and_shows_welcome_before_new_kills():
+    feed = RollingFeed()
+    feed.ingest([], 1000)
+    old = [kill(killer=f"Old{i}") for i in range(12)]
+    feed.ingest(old, 1000)
+    feed.acknowledge(1000)
+    events = old + [kill(1002, "NewPlayer"), match_start(1001)]
+    feed.ingest(events, 1002)
+    assert feed.render(1002) == module.WELCOME_MESSAGE
+    assert list(feed.pending) == ["NewPlayer [M1 GARAND] EnemyPlayer"]
+    feed.acknowledge(1002)
+    feed.ingest(events + [kill(999, "LateOldPlayer")], 1003)
+    assert feed.render(1011) == module.WELCOME_MESSAGE
+    assert feed.render(1012) == "NewPlayer [M1 GARAND] EnemyPlayer"
+    assert feed.kill_counts == {"NewPlayer": 1}
+
+
+@pytest.mark.parametrize("event", [
+    match_start(),
+    {"action": "MATCH_START", "timestamp_ms": 1000000},
+    {"action": "MATCH STARTED", "timestamp_ms": 1000000, "data": "{}"},
+])
+def test_match_start_formats_and_same_timestamp_kills(event):
+    feed = RollingFeed()
+    feed.ingest([], 999)
+    feed.ingest([kill(), event], 1000)
+    assert feed.render(1000) == module.WELCOME_MESSAGE
+    assert len(feed.pending) == 1
+    assert feed.kill_counts == {"SoldierOne": 1}
+
+
+def test_award_is_once_per_match_excludes_teamkills_and_deduplicates():
+    feed = RollingFeed()
+    feed.award = {"kills": 2, "message": "VIP for a week"}
+    feed.ingest([], 999)
+    events = [match_start(), kill(1001), kill(1002, action="TEAM KILL")]
+    feed.ingest(events, 1002)
+    assert len(feed.announcements) == 1
+    assert "First to 2 kills wins: VIP for a week" in feed.render(1002)
+    feed.acknowledge(1002)
+    events += [kill(1003), kill(1004, "RunnerUp"), kill(1005, "RunnerUp")]
+    feed.ingest(events, 1005)
+    feed.ingest(events, 1006)
+    assert list(feed.announcements) == ["SoldierOne is first to 2 kills! Award: VIP for a week"]
+    assert feed.render(1012) == feed.announcements[0]
+    feed.ingest([match_start(1020), kill(1021, "RunnerUp"), kill(1022, "RunnerUp")], 1022)
+    assert feed.render(1022).startswith(module.WELCOME_MESSAGE)
+    assert list(feed.announcements)[1] == "RunnerUp is first to 2 kills! Award: VIP for a week"
+
+
+def test_award_tracks_raw_player_id_across_name_changes():
+    feed = RollingFeed()
+    feed.award = {"kills": 2, "message": "VIP"}
+    feed.ingest([], 999)
+    feed.ingest([match_start()], 1000)
+    for stamp, name in [(1001, "Original"), (1002, "Renamed")]:
+        feed.ingest([{"timestamp_ms": stamp * 1000, "data": {
+            "message": f"KILL: {name}(Allies/123) -> Enemy(Axis/456) with RIFLE"
+        }}], stamp)
+    assert feed.kill_counts == {"123": 2}
+    assert list(feed.announcements)[1] == "Renamed is first to 2 kills! Award: VIP"
+
+
+def test_baseline_does_not_replay_welcome_or_old_award():
+    feed = RollingFeed()
+    feed.award = {"kills": 1, "message": "VIP"}
+    feed.ingest([match_start(), kill(1001)], 1002)
+    assert feed.render(1002) == ""
+    assert feed.award_won
+    feed.ingest([kill(1003, "RunnerUp")], 1003)
+    assert not feed.announcements
+
+
+def test_welcome_and_award_retry_without_consuming_kills(monkeypatch, tmp_path):
+    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
+    clock = [1001.0]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down", retry_after=1)))
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        cog = BroadcastKillfeed(Mock())
+        cog.enabled.add("server_2")
+        feed = RollingFeed()
+        feed.award = {"kills": 1, "message": "VIP"}
+        feed.ingest([], 999)
+        feed.ingest([match_start(), kill(1001)], 1001)
+        cog.feeds["server_2"] = feed
+        welcome, winner = feed.announcements
+        with pytest.raises(HLLBackendError):
+            await cog._display_tick("server_2")
+        assert list(feed.announcements) == [welcome, winner]
+        assert len(feed.pending) == 1
+        client.send_server_broadcast.side_effect = None
+        for stamp, expected in [(1002, welcome), (1012, winner), (1022, "SoldierOne [M1 GARAND] EnemyPlayer")]:
+            clock[0] = stamp
+            await cog._display_tick("server_2")
+            client.send_server_broadcast.assert_awaited_with(expected)
+        assert feed.shown == 1
+        assert not feed.announcements
+        assert not feed.pending
+    asyncio.run(run())
+
+
+def test_award_command_persists_per_server_and_can_disable(monkeypatch, tmp_path):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(module, "STATE_FILE", str(path))
+    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]), send_server_broadcast=AsyncMock())
+    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
+
+    async def run():
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        cog = BroadcastKillfeed(Mock())
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", 50, "VIP for a week")
+        award = {"kills": 50, "message": "VIP for a week"}
+        assert BroadcastKillfeed(Mock()).awards == {"hllv": award}
+        assert cog.feeds["hllv"].award == award
+        assert "first to 50" in cog._status_text("hllv")
+        assert "Awards: disabled" in cog._status_text("server_2")
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", awards=False)
+        assert not BroadcastKillfeed(Mock()).awards
+        assert cog.feeds["hllv"].award is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"award_kills": 10}, {"award_message": "VIP"}, {"awards": True},
+    {"award_kills": 10, "award_message": "  "},
+    {"awards": False, "award_kills": 10, "award_message": "VIP"},
+])
+def test_invalid_award_settings_do_not_enable_feed(monkeypatch, tmp_path, kwargs):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(module, "STATE_FILE", str(path))
+
+    async def run():
+        interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
+        cog = BroadcastKillfeed(Mock())
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", **kwargs)
+        assert not cog.enabled
+        assert not path.exists()
+    asyncio.run(run())
+
+
 def test_format_and_teamkill():
     assert format_kill(kill()) == "SoldierOne [M1 GARAND] EnemyPlayer"
     event = kill(action="TEAM KILL")

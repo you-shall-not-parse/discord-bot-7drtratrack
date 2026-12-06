@@ -29,10 +29,12 @@ PAGE_SECONDS = 10
 MAX_EVENT_AGE_SECONDS = 120
 MAX_LINES = 5
 WORKER_TIMEOUT_SECONDS = 45
+WELCOME_MESSAGE = "Welcome to 7DR! this is our kill feed, join us at discord.gg/7DR"
+RAW_MATCH_START_RE = re.compile(r"^\s*(?:\[[^\]\r\n]*\]\s*)?MATCH[ _]+START(?:ED)?\b", re.IGNORECASE)
 RAW_KILL_RE = re.compile(
     r"^\s*(?:\[[^\]\r\n]*\]\s*)?"
     r"(?P<action>TEAM[ _]?KILL|KILL):\s*"
-    r"(?P<killer>.+?)\([^()\r\n]+/[^()\r\n]*\)\s*->\s*"
+    r"(?P<killer>.+?)\([^()\r\n]+/(?P<killer_id>[^()\r\n]*)\)\s*->\s*"
     r"(?P<victim>.+?)\([^()\r\n]+/[^()\r\n]*\)\s+with\s+"
     r"(?P<weapon>[^\r\n]+)\s*$",
     re.IGNORECASE,
@@ -54,7 +56,7 @@ def _label(value: Any, limit: int) -> str:
     return " ".join(value.split())[:limit]
 
 
-def format_kill(item: dict[str, Any]) -> str | None:
+def _event_data(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     action = str(item.get("action") or "").upper()
     data = item.get("data")
     if isinstance(data, str):
@@ -63,13 +65,30 @@ def format_kill(item: dict[str, Any]) -> str | None:
         except ValueError:
             data = {"message": data}
     if not isinstance(data, dict):
-        return None
+        data = {}
+    return action, data
+
+
+def _is_match_start(item: dict[str, Any]) -> bool:
+    action, data = _event_data(item)
+    return action.replace("_", " ") in {"MATCH START", "MATCH STARTED"} or bool(
+        RAW_MATCH_START_RE.match(str(data.get("message") or ""))
+    )
+
+
+def _kill_data(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    action, data = _event_data(item)
     raw = data.get("message")
     if isinstance(raw, str):
         match = RAW_KILL_RE.fullmatch(raw)
         if match:
             data = match.groupdict()
             action = data["action"].upper()
+    return action, data
+
+
+def format_kill(item: dict[str, Any]) -> str | None:
+    action, data = _kill_data(item)
     if action not in {"KILL", "TEAM KILL", "TEAM_KILL", "TEAMKILL"}:
         return None
     killer = _label(data.get("killer"), 28)
@@ -91,9 +110,29 @@ class RollingFeed:
         self.page_started = 0.0
         self.shown = 0
         self.last_sent: str | None = None
+        self.match_started: float | None = None
+        self.kill_counts: dict[str, int] = {}
+        self.award: dict[str, Any] | None = None
+        self.award_won = False
+        self.announcements: deque[str] = deque()
+
+    def start_match(self, timestamp: float) -> None:
+        self.match_started = timestamp
+        self.pending.clear()
+        self.lines.clear()
+        self.announcements.clear()
+        self.page_started = 0.0
+        self.last_sent = None
+        self.kill_counts.clear()
+        self.award_won = False
+        if self.primed:
+            message = WELCOME_MESSAGE
+            if self.award:
+                message += f"\nFirst to {self.award['kills']} kills wins: {self.award['message']}"
+            self.announcements.append(message)
 
     def ingest(self, logs: list[dict[str, Any]], now: float) -> None:
-        for item in sorted(logs, key=lambda item: item.get("timestamp_ms", 0)):
+        for item in sorted(logs, key=lambda item: (item.get("timestamp_ms", 0), not _is_match_start(item))):
             # Timestamp alone is not unique: several kills can share a second.
             key = json.dumps(item, sort_keys=True, ensure_ascii=True)
             if key in self.seen:
@@ -102,31 +141,56 @@ class RollingFeed:
             self.keys.append(key)
             while len(self.keys) > 4096:
                 self.seen.discard(self.keys.popleft())
-            if not self.primed:
-                continue
             timestamp = float(item.get("timestamp_ms") or 0) / 1000
-            if not now - MAX_EVENT_AGE_SECONDS < timestamp <= now + POLL_SECONDS:
+            if timestamp > now + POLL_SECONDS:
+                continue
+            if _is_match_start(item):
+                if self.match_started is None or timestamp > self.match_started:
+                    self.start_match(timestamp)
+                continue
+            if self.match_started is not None and timestamp < self.match_started:
                 continue
             line = format_kill(item)
+            if line and self.match_started is not None:
+                action, data = _kill_data(item)
+                if action == "KILL":
+                    killer = _label(data.get("killer"), 28)
+                    identity = str(data.get("killer_id") or data.get("killerId") or killer)
+                    self.kill_counts[identity] = self.kill_counts.get(identity, 0) + 1
+                    if self.award and not self.award_won and self.kill_counts[identity] >= self.award["kills"]:
+                        self.award_won = True
+                        if self.primed:
+                            self.announcements.append(
+                                f"{killer} is first to {self.award['kills']} kills! Award: {self.award['message']}"
+                            )
+            if not self.primed:
+                continue
+            if not now - MAX_EVENT_AGE_SECONDS < timestamp <= now + POLL_SECONDS:
+                continue
             if line:
                 self.pending.append(line)
         self.primed = True
 
     def page_due(self, now: float) -> bool:
-        return bool(self.pending) and (not self.lines or now >= self.page_started + PAGE_SECONDS)
+        return bool(self.announcements or self.pending) and (not self.lines or now >= self.page_started + PAGE_SECONDS)
 
     def render(self, now: float) -> str:
         # Preview only: queued events are removed after a successful API send.
         if self.page_due(now):
+            if self.announcements:
+                return self.announcements[0]
             return "\n".join(islice(self.pending, MAX_LINES))
         return "\n".join(line for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS)
 
     def acknowledge(self, now: float) -> None:
         if self.page_due(now):
-            page = [self.pending.popleft() for _ in range(min(MAX_LINES, len(self.pending)))]
+            if self.announcements:
+                page = [self.announcements.popleft()]
+            else:
+                page = [self.pending.popleft() for _ in range(min(MAX_LINES, len(self.pending)))]
+                self.shown += len(page)
             self.lines = deque((now, line) for line in page)
             self.page_started = now
-            self.shown += len(page)
         else:
             self.lines = deque((stamp, line) for stamp, line in self.lines if stamp > now - DISPLAY_SECONDS)
 
@@ -135,6 +199,7 @@ class BroadcastKillfeed(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.enabled: set[str] = set()
+        self.awards: dict[str, dict[str, Any]] = {}
         self.feeds: dict[str, RollingFeed] = {}
         self.locks = {server: asyncio.Lock() for server in SERVER_LABELS}
         self.retry_at: dict[str, float] = {}
@@ -148,6 +213,14 @@ class BroadcastKillfeed(commands.Cog):
                 state = json.load(handle)
             if isinstance(state, dict):
                 self.enabled = {server for server in SERVER_LABELS if state.get(server) is True}
+                awards = state.get("awards", {})
+                if isinstance(awards, dict):
+                    for server in SERVER_LABELS:
+                        award = awards.get(server)
+                        if (isinstance(award, dict) and type(award.get("kills")) is int
+                                and award["kills"] > 0 and isinstance(award.get("message"), str)
+                                and _label(award["message"], 200)):
+                            self.awards[server] = {"kills": award["kills"], "message": _label(award["message"], 200)}
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
@@ -221,6 +294,7 @@ class BroadcastKillfeed(commands.Cog):
                 return
             backend = self._backend(server)
             feed = self.feeds.setdefault(server, RollingFeed())
+            feed.award = self.awards.get(server)
             self.diagnostics.setdefault(server, {})["log_attempt"] = time.time()
             try:
                 logs = await backend.get_killfeed_logs()
@@ -334,6 +408,9 @@ class BroadcastKillfeed(commands.Cog):
         feed = self.feeds.get(server)
         text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
         text += "\nLog source: Bifrost raw server logs."
+        award = self.awards.get(server)
+        text += (f"\nAward: first to {award['kills']} kills wins {award['message']}."
+                 if award else "\nAwards: disabled.")
         text += f"\nKills queued: {len(feed.pending) if feed else 0}; sent in pages since startup: {feed.shown if feed else 0}."
         text += f"\nSchedulers: polling {'running' if self.poll.is_running() else 'stopped'}, display {'running' if self.display.is_running() else 'stopped'}."
         busy = [name for display_only, name in ((False, "polling"), (True, "display"))
@@ -375,10 +452,38 @@ class BroadcastKillfeed(commands.Cog):
         action=[app_commands.Choice(name=value, value=value) for value in ("on", "off", "status", "test")],
         server=[app_commands.Choice(name=label, value=key) for key, label in SERVER_LABELS.items()],
     )
-    async def killfeed(self, interaction: discord.Interaction, action: str, server: str = "server_2") -> None:
+    @app_commands.describe(
+        award_kills="First player to this many enemy kills wins (use with action:on)",
+        award_message="Prize or award text (use with award_kills)",
+        awards="Enable configured awards or disable them (use with action:on)",
+    )
+    async def killfeed(
+        self, interaction: discord.Interaction, action: str, server: str = "server_2",
+        award_kills: app_commands.Range[int, 1, 10000] | None = None,
+        award_message: app_commands.Range[str, 1, 200] | None = None,
+        awards: bool | None = None,
+    ) -> None:
         await interaction.response.defer(ephemeral=True)
         if server not in SERVER_LABELS or action not in {"on", "off", "status", "test"}:
             await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
+            return
+        configuring = award_kills is not None or award_message is not None or awards is not None
+        if configuring and action != "on":
+            await interaction.followup.send("Use action:on to configure awards.", ephemeral=True)
+            return
+        updated_awards = self.awards.copy()
+        if (award_kills is None) != (award_message is None) or (award_message is not None and not award_message.strip()):
+            await interaction.followup.send("Provide both award_kills and a non-empty award_message.", ephemeral=True)
+            return
+        if awards is False:
+            if award_kills is not None:
+                await interaction.followup.send("Enable awards when providing a kill target and award message.", ephemeral=True)
+                return
+            updated_awards.pop(server, None)
+        elif award_kills is not None:
+            updated_awards[server] = {"kills": award_kills, "message": _label(award_message, 200)}
+        elif awards is True and server not in updated_awards:
+            await interaction.followup.send("Provide award_kills and award_message to enable awards.", ephemeral=True)
             return
         if action == "status":
             # A status request must not wait behind a stalled network worker.
@@ -413,13 +518,20 @@ class BroadcastKillfeed(commands.Cog):
                         if server not in updated:
                             # Establish a baseline before enabling; never replay old kills.
                             feed = RollingFeed()
+                            feed.award = updated_awards.get(server)
                             feed.ingest(await backend.get_killfeed_logs(), time.time())
                             self.feeds[server] = feed
                         updated.add(server)
                     else:
                         await backend.send_server_broadcast("")
                         updated.discard(server)
-                    atomic_json_dump(STATE_FILE, {key: key in updated for key in SERVER_LABELS})
+                    state = {key: key in updated for key in SERVER_LABELS}
+                    if updated_awards:
+                        state["awards"] = updated_awards
+                    atomic_json_dump(STATE_FILE, state)
+                    self.awards = updated_awards
+                    if server in self.feeds:
+                        self.feeds[server].award = self.awards.get(server)
                     self.enabled = updated
                     self.retry_at.pop(server, None)
                     self.display_retry_at.pop(server, None)
@@ -435,6 +547,9 @@ class BroadcastKillfeed(commands.Cog):
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
                 text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+                award = self.awards.get(server)
+                text += (f" Award: first to {award['kills']} enemy kills wins {award['message']}."
+                         if award else " Awards disabled.")
             await interaction.followup.send(text, ephemeral=True)
 
     async def cog_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
