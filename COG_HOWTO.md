@@ -488,7 +488,9 @@ the active challenges and VIP prizes are also sent via `guildSendMessageToAll`.
 Bifrost describes this as a moderator chat message, separate from the broadcast
 overlay. Each challenge is sent on its own line in `Challenge - Win condition`
 format, for example `Kill Target - First to 35 enemy kills`, using the configured
-target. Actual newline characters separate the lines. The rules are split
+target. Each message starts with `Reward is X months VIP, enemy kills only, first to reach!`,
+using the configured reward duration. Challenges with different durations get
+separate messages. Actual newline characters separate the lines. The rules are split
 into messages of at most 200 characters, sent at least six seconds apart. Rules
 messages expire after two minutes or at the next match start, so old rules do
 not keep appearing later in the match. Empty-server deliveries and API failures

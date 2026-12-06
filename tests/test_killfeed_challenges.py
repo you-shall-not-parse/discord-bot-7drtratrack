@@ -136,11 +136,24 @@ def test_rules_fit_endpoint_and_describe_only_selected_challenges():
     assert "weapon specialist" not in joined
     assert "kill streak - 7 enemy kills without dying" in joined
     assert "quick double - 2 enemy kills within 5 seconds" in joined
-    assert "one prize/player/match" in joined
+    assert all(message.startswith("Reward is 3 months VIP, enemy kills only, first to reach!\n") for message in messages)
     assert len(messages) > 1
     assert len(rules_messages({"kills": 50})) == 1
     verbose = {name: {**settings, "target": 10000} for name, settings in DEFAULT_CHALLENGES.items()}
     assert all(len(message) <= 200 for message in rules_messages({"challenges": verbose}))
+
+
+def test_rules_headers_use_each_challenges_reward_duration():
+    messages = rules_messages({"challenges": {
+        "first_blood": {"target": 1, "months": 1},
+        "kill_streak": {"target": 7, "months": 3},
+    }})
+    assert len(messages) == 2
+    assert messages[0].startswith("Reward is 1 months VIP, enemy kills only, first to reach!\n")
+    assert messages[1].startswith("Reward is 3 months VIP, enemy kills only, first to reach!\n")
+    assert "First blood - First Enemy kill" in messages[0]
+    assert "Kill streak - 7 enemy kills without dying" in messages[1]
+    assert all(len(message) <= 200 for message in messages)
 
 
 def test_rules_put_each_challenge_on_its_own_line_including_35_kill_target():
