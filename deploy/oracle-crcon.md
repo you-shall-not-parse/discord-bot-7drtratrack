@@ -50,7 +50,22 @@ For a tunnel connector running on the host, first check that both ports are unus
 ```dotenv
 RCONWEB_PORT=127.0.0.1:8090
 PUBLIC_STATS_PORT=127.0.0.1:8091
+RCONWEB_PORT_HTTPS=127.0.0.1:8092
+PUBLIC_STATS_PORT_HTTPS=127.0.0.1:8093
 ```
+
+CRCON v12.4.0 also passes port settings into the application. Its public-info endpoint expects numeric ports. Keep the loopback bindings above for Docker and add these service settings in `compose.override.yaml` beside `compose.yaml`:
+
+```yaml
+services:
+  backend_1:
+    environment:
+      RCONWEB_PORT: "8090"
+      PUBLIC_STATS_PORT: "8091"
+      PUBLIC_STATS_PORT_HTTPS: "8093"
+```
+
+Verify the scoreboard API with `curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/api/get_public_info`. A successful request to the home page alone only verifies the frontend.
 
 If the connector is itself a bridged container, loopback inside it points to that container. Use a shared private Docker network and the appropriate frontend service names/ports, or a host-based connector. Keep PostgreSQL, Redis and both web ports private. Inspect all published ports in the rendered Compose configuration locally before startup; it may contain secrets.
 
