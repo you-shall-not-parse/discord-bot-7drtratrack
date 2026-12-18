@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -22,6 +23,28 @@ PROJECTS = [HOME / name for name in (
 )]
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__',
             'db_data', 'postgres_data', 'redis_data', 'logs', '.pytest_cache'}
+
+
+def prune_backups(destination, keep=7):
+    """Prune completed backup pairs after a new backup has been verified."""
+    if keep < 1:
+        raise ValueError('At least one backup must be retained')
+    completed = []
+    for path in destination.iterdir():
+        checksum = path.with_suffix('.gz.sha256')
+        if (re.fullmatch(r'backup-\d{8}T\d{6}Z\.tar\.gz', path.name)
+                and path.is_file() and not path.is_symlink()
+                and checksum.is_file() and not checksum.is_symlink()):
+            completed.append(path)
+    for path in sorted(completed, reverse=True)[keep:]:
+        checksum = path.with_suffix('.gz.sha256')
+        with path.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        if checksum.read_text() != f'{digest}  {path.name}\n':
+            raise RuntimeError(f'Checksum mismatch during retention: {path}')
+        path.unlink()
+        checksum.unlink()
+        print(f'Removed expired backup: {path.name}', flush=True)
 
 
 def run(arguments, **kwargs):
@@ -157,6 +180,7 @@ def main():
                     os.chown(path, account.pw_uid, account.pw_gid)
                 print(f'Backup complete: {archive}', flush=True)
                 print(f'Size: {archive.stat().st_size / 1024**2:.1f} MiB', flush=True)
+                prune_backups(DESTINATION)
             except BaseException:
                 partial.unlink(missing_ok=True)
                 raise

@@ -183,3 +183,8 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 .local-test-deps/
+
+# Private server backups and incomplete downloads
+backup-*.tar.gz*
+*.filepart
+oci-backups/
