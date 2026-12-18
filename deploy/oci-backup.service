@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up CRCON, Liberation and Discord bots
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/backup-oci.py
+UMask=0077
+Nice=10
+TimeoutStartSec=30min
