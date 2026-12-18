@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from data_paths import data_path
@@ -12,7 +13,7 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 MAIN_GUILD_ID = 1097913605082579024
 
 # Shared external service endpoints.
-CRCON_PANEL_URL = "https://7dr.hlladmin.com/api/"
+CRCON_PANEL_URL = os.getenv("CRCON_PANEL_URL", "").strip()
 
 # Shared log locations.
 BOT_LOG_PATH = str(PROJECT_ROOT / "bot.log.txt")

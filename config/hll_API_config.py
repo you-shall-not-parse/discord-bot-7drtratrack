@@ -4,8 +4,10 @@ import os
 from typing import Any
 
 
-# Set these in code to choose which backend/server this bot should use.
-HLL_BACKEND_PROVIDER = "bifrost"
+from config.common import CRCON_PANEL_URL
+
+# Existing deployments keep their provider until explicitly migrated.
+HLL_BACKEND_PROVIDER = os.getenv("HLL_BACKEND_PROVIDER", "bifrost").strip().lower()
 HLL_BACKEND_DEFAULT_SERVER = "server_2"
 
 BIFROST_OAUTH_URL = os.getenv("BIFROST_OAUTH_URL", "https://api.dev.bifrostgaming.com/v1/oauth/token").strip()
@@ -16,7 +18,7 @@ BIFROST_CLIENT_SECRET_ENV = "BIFROST_CLIENT_SECRET"
 HLL_BACKEND_SERVERS: dict[str, dict[str, Any]] = {
     "server_2": {
         "crcon": {
-            "panel_url": os.getenv("CRCON_PANEL_URL", "https://7dr.hlladmin.com/api/").strip(),
+            "panel_url": CRCON_PANEL_URL,
             "api_key_env": "CRCON_API_KEY",
         },
         "bifrost": {

@@ -1,0 +1,18 @@
+[Unit]
+Description=7DR Discord bot and Frontline dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=seven-dr
+Group=seven-dr
+WorkingDirectory=/opt/7dr-bot
+ExecStart=/opt/7dr-bot/.venv/bin/python -u /opt/7dr-bot/main.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

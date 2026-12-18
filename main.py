@@ -49,7 +49,6 @@ EXTENSIONS = (
     "cogs.t17serveradmin",
     "cogs.broadcast_killfeed",
     "cogs.applyroletomessage",
-    "cogs.hellorleaderboard",
     "cogs.supporters_embed",
     "cogs.reaction_roles",
     "cogs.raid",

@@ -51,8 +51,8 @@ class BulkDeleteTimeTests(unittest.TestCase):
 
 
 class BulkDeleteProtectionTests(unittest.TestCase):
-    def test_deletion_limit_is_twenty(self) -> None:
-        self.assertEqual(MAX_MESSAGES_TO_DELETE, 20)
+    def test_deletion_limit_is_thirty(self) -> None:
+        self.assertEqual(MAX_MESSAGES_TO_DELETE, 30)
 
     def test_exact_tick_reaction_protects_message(self) -> None:
         message = SimpleNamespace(reactions=[SimpleNamespace(emoji="✅")])

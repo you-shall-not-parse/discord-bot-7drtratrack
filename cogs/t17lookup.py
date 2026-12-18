@@ -38,14 +38,6 @@ class T17Lookup(commands.Cog):
 
         refresh_failures: list[str] = []
 
-        hellor_cog = self.bot.get_cog("[API] HellorLeaderboard") or self.bot.get_cog("HellorLeaderboard")
-        if hellor_cog is not None and hasattr(hellor_cog, "refresh_member_override"):
-            try:
-                await hellor_cog.refresh_member_override(member)
-            except Exception as exc:
-                self.logger.exception("t17_overwrite_hellor_refresh_failed member_id=%s error=%s", member.id, exc)
-                refresh_failures.append(f"hellor leaderboard: {exc}")
-
         roster_cog = self.bot.get_cog("Rosterizer")
         if roster_cog is not None and hasattr(roster_cog, "refresh_member_override"):
             try:

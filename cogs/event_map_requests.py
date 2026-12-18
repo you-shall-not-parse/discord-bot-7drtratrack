@@ -715,7 +715,7 @@ class EventMapRequests(commands.Cog):
         )
         if not isinstance(resolved, dict):
             await interaction.response.send_message(
-                "I do not have a stored hellor record for you right now. If this looks wrong, contact an admin.",
+                "I do not have a stored T17 record for you right now. If this looks wrong, contact an admin.",
                 ephemeral=True,
             )
             return
@@ -735,7 +735,6 @@ class EventMapRequests(commands.Cog):
             lines.extend(
                 [
                     f"T17 ID: {t17_id}",
-                    f"Profile: https://hellor.pro/player/{t17_id}",
                     f"HLL Records: https://hllrecords.com/profiles/{t17_id}",
                 ]
             )

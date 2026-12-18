@@ -256,7 +256,7 @@ class CRCONBackendClient:
     def __init__(self, server_config: dict[str, Any]) -> None:
         crcon_config = server_config.get("crcon") or {}
         panel_url = str(crcon_config.get("panel_url") or "").strip()
-        self.panel_url = panel_url if panel_url.endswith("/") else f"{panel_url}/"
+        self.panel_url = panel_url.rstrip("/")
         self.api_key_env = str(crcon_config.get("api_key_env") or "CRCON_API_KEY")
 
     def _api_key(self) -> str:
@@ -279,7 +279,9 @@ class CRCONBackendClient:
 
     async def _request(self, method: str, endpoint: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
         headers = self._auth_headers()
-        url = self.panel_url + endpoint
+        if not self.panel_url:
+            raise HLLBackendConfigError("CRCON_PANEL_URL is not configured for this server")
+        url = f"{self.panel_url}/{endpoint.lstrip('/')}"
 
         def do_request() -> tuple[int, Any]:
             response = requests.request(method, url, headers=headers, json=payload, timeout=15)

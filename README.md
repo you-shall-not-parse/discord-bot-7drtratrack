@@ -51,7 +51,6 @@ discord-bot-7drtratrack/
 │   ├── quick_exit.py
 │   ├── raid.py
 │   ├── outofoffice.py
-│   ├── hellorleaderboard.py
 │   ├── applyroletomessage.py
 │   └── ...other cogs
 ├── data/
@@ -91,6 +90,8 @@ That keeps the bot process persistent without exposing secrets in the repository
 
 ## Run
 
+For a fresh Ubuntu VPS, follow [the migration and installation guide](deploy/README.md).
+
 Use Python 3.12 or newer, install the pinned dependencies, and set `DISCORD_BOT_TOKEN`.
 
 ```powershell
@@ -127,14 +128,13 @@ features from starting. Slash commands are synchronized once during startup.
 
 - Main bot log: `bot.log.txt`
 - Website access and claimed-name login audit log: `bot_web.log` (5 MB rotation, three backups)
-- Hellor leaderboard log/state files: `data/hellor_leaderboard.log`, `data/hellor_leaderboard_state.json`, `data/hellor_t17_map.json`
 
 ## What The Bot Covers
 
 - Admin utilities and controlled announcements
 - Roster, signups, trainee tracking, and roll calls
 - Event displays, content posting, greeting flows, and embeds
-- HLL scoreboards and the `hellor.pro` leaderboard
+- HLL scoreboards
 - War Diary kills leaderboard on the website and `/wardiary_leaderboard`, with staff corrections through `/wardiary_edit`
 - LOA, birthdays, certificates, and other clan support workflows
 
@@ -184,7 +184,6 @@ in that channel. Pings default to off.
 - `t17lookup`
 - `t17serveradmin`
 - `applyroletomessage`
-- `hellorleaderboard`
 - `supporters_embed`
 - `raid`
 - `rosterizer`
@@ -212,4 +211,4 @@ and includes an authenticated Registered Building Inspector form that sends an
 infringement description and image to the configured Discord channels. An outbound-only
 Cloudflare Tunnel publishes it at `hllfrontline.com`; historic stats remain at
 `7drhistostats.hllfrontline.com`. The dashboard requires the shared `APPPIN`
-configured in `.env`. See `liberationapp/DEPLOYMENT.md`.
+configured in `.env`. See [Frontline deployment](liberationapp/DEPLOYMENT.md).

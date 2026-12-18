@@ -85,7 +85,7 @@ Slash commands: `/bulkdelete`.
 
 How to use: Run `/bulkdelete date:13/08/2026 from:18:00 to:20:30` in the channel to clean. Review the ephemeral message counts and its start and finish message links, then choose **Delete messages** or **Cancel**.
 
-Rules and notes: Only Discord users `1250569593609654316` and `1109147750932676649` can use it. A single operation can delete at most 20 messages; choose a smaller time range if more are found. The finish minute is inclusive. Messages sent by RatBot are always excluded. The bot re-checks ✅ reactions after confirmation, skips every message carrying that emoji, and DMs a text transcript of messages it successfully deleted. The bot needs View Channel, Read Message History, and Manage Messages in the channel. Messages older than Discord's 14-day bulk-delete limit are deleted individually and may take longer.
+Rules and notes: Only users in the cog's ALLOWED_USER_IDS can use it. A single operation can delete at most 30 messages; choose a smaller time range if more are found. The finish minute is inclusive. Messages sent by RatBot are always excluded. The bot re-checks ✅ reactions after confirmation, skips every message carrying that emoji, and DMs a text transcript of messages it successfully deleted. The bot needs View Channel, Read Message History, and Manage Messages in the channel. Messages older than Discord's 14-day bulk-delete limit are deleted individually and may take longer.
 
 ## `certify.py`
 
@@ -147,7 +147,7 @@ How to use: Members use the persistent panel in the configured request channel t
 
 Midpoint approval: If the exact requested variant is already running on Public, the bot applies its sector layout immediately. Otherwise it changes map, waits 90 seconds, verifies the requested variant is running, then applies the layout. The selected midpoint occupies Sector 3; the other four sectors use `RANDOM`. Public HLL applies objectives to the running match without a second restart, as documented by Bifrost. An unloaded map or invalid live objective leaves the request pending with an error for staff to retry. Map approvals for the same server run one at a time. HLLV keeps its existing map-only request flow.
 
-Rules and notes: Map approval immediately calls Bifrost's `guildChangeMap` mutation, so staff should confirm the requested variant before approving. Public map changes target the configured `BIFROST_SERVER_ID2`; HLLV map changes target the configured `BIFROST_HLLV_SERVER_ID`. Admin cam approval grants temporary `Spectator` access on Public (`server_2`) or HLLV (`hllv`) and schedules its automatic removal using `/t17admincam`'s existing lifecycle. HLLV admin cam uses the same separate EOS-ID cache/live-player resolution as the slash command; the first lookup requires the member to be connected to HLLV with an in-game name matching a Discord name. Approvers must be administrators, have Manage Server, or hold the configured map-admin role. The request-channel panel shows the two most recent approvals or rejections and includes a button for members to view their stored HLL T17 ID, hellor.pro profile, and HLL Records profile. Each game's Bifrost map catalogue is cached separately for at least four hours to respect its rate limit.
+Rules and notes: Map approval immediately calls Bifrost's `guildChangeMap` mutation, so staff should confirm the requested variant before approving. Public map changes target the configured `BIFROST_SERVER_ID2`; HLLV map changes target the configured `BIFROST_HLLV_SERVER_ID`. Admin cam approval grants temporary `Spectator` access on Public (`server_2`) or HLLV (`hllv`) and schedules its automatic removal using `/t17admincam`'s existing lifecycle. HLLV admin cam uses the same separate EOS-ID cache/live-player resolution as the slash command; the first lookup requires the member to be connected to HLLV with an in-game name matching a Discord name. Approvers must be administrators, have Manage Server, or hold the configured map-admin role. The request-channel panel shows the two most recent approvals or rejections and includes a button for members to view their stored HLL T17 ID and HLL Records profile. Each game's Bifrost map catalogue is cached separately for at least four hours to respect its rate limit.
 
 ## `contentfeed.py`
 
@@ -388,15 +388,6 @@ How to use: Run `/strategic-review-note`, enter a title, and supply the transcri
 
 Rules and notes: Members with any of **Comp Fixer**, **Scrim Fixer**, **Map Maker**, **Squad Maker**, or **Training Fixer** can run the slash command. The transcript ends at the instant the command is run. Anyone who can use the header can press **Close Note**, which archives and locks its thread. Deleting either the thread or its transcript/header message removes that note from the saved index and future Monday summaries. Every Monday at 09:00 UK time the bot posts an embed index with open and closed counts and links to all tracked notes. The bot needs View Channel, Read Message History, Send Messages, Attach Files, Create Public Threads, Send Messages in Threads, and Manage Threads in the configured channel.
 
-## `hellorleaderboard.py`
-
-Overview: Builds and posts the `hellor.pro` leaderboard for the configured Discord role.
-
-Slash commands: `/hellor_request`, `/hellor_t17idadmin`.
-
-How to use: Members read the posted board. Staff use `/hellor_request` to force a refresh and `/hellor_t17idadmin` to inspect stored T17 mappings if people are missing.
-
-Rules and notes: The leaderboard depends on valid T17 lookups. If someone is not appearing, the usual cause is missing or bad mapping data rather than the Discord side of the cog.
 # Officer information panel
 
 The officer panel replaces the standalone NameShame panel. The same message
