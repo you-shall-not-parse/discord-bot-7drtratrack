@@ -18,7 +18,8 @@ from discord.ext import commands, tasks
 
 from config import MAIN_GUILD_ID
 from data_paths import data_path
-from hll_API_backend import HLLBackendConfigError, HLLBackendError, get_hll_backend_client
+from config.hll_API_config import configured_servers, get_hll_backend_provider
+from hll_API_backend import HLLBackendError, get_hll_backend_client
 from state_io import atomic_json_dump
 from cogs.killfeed_challenges import (
     CHALLENGE_NAMES, DEFAULT_CHALLENGES, ChallengeTracker, active_challenges,
@@ -29,6 +30,7 @@ from cogs.killfeed_challenges import (
 LOGGER = logging.getLogger(__name__)
 STATE_FILE = data_path("broadcast_killfeed.json")
 SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
+ACTIVE_SERVERS = configured_servers(SERVER_LABELS)
 ADMIN_ROLE_ID = 1279832920479109160
 POLL_SECONDS = 16  # One-second margin above Bifrost's 15-second minimum.
 DISPLAY_SECONDS = 45
@@ -352,10 +354,7 @@ class BroadcastKillfeed(commands.Cog):
             LOGGER.warning("Broadcast kill feed %s: %s", server, error)
 
     def _backend(self, server: str):
-        backend = get_hll_backend_client(server)
-        if backend.provider != "bifrost":
-            raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
-        return backend
+        return get_hll_backend_client(server)
 
     async def _tick(self, server: str) -> None:
         async with self.locks[server]:
@@ -520,13 +519,13 @@ class BroadcastKillfeed(commands.Cog):
 
     @tasks.loop(seconds=1)
     async def poll(self) -> None:
-        for server in SERVER_LABELS:
+        for server in ACTIVE_SERVERS:
             self._launch_worker(server)
 
     @tasks.loop(seconds=1)
     async def display(self) -> None:
         # Local checks are cheap; send only changed banners or a due page.
-        for server in SERVER_LABELS:
+        for server in ACTIVE_SERVERS:
             self._launch_worker(server, display_only=True)
 
     @tasks.loop(seconds=10)
@@ -554,7 +553,7 @@ class BroadcastKillfeed(commands.Cog):
         diagnostic = self.diagnostics.get(server, {})
         feed = self.feeds.get(server)
         text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
-        text += "\nLog source: Bifrost raw server logs."
+        text += f"\nLog source: {get_hll_backend_provider().upper()} server logs."
         award = self.awards.get(server)
         if award:
             text += "\nChallenges (one VIP prize per player per match):"
@@ -610,7 +609,7 @@ class BroadcastKillfeed(commands.Cog):
     @app_commands.check(_can_manage)
     @app_commands.choices(
         action=[app_commands.Choice(name=value, value=value) for value in ("on", "off", "status", "test", "rules_test")],
-        server=[app_commands.Choice(name=label, value=key) for key, label in SERVER_LABELS.items()],
+        server=[app_commands.Choice(name=label, value=key) for key, label in ACTIVE_SERVERS.items()],
         challenge=[app_commands.Choice(name="All mini challenges", value="all")]
                   + [app_commands.Choice(name=label, value=name) for name, label in CHALLENGE_NAMES.items()],
     )
@@ -701,7 +700,7 @@ class BroadcastKillfeed(commands.Cog):
                         last_broadcast=time.time(), banner_lines=1, error=None,
                     )
                     await interaction.followup.send(
-                        f"Bifrost accepted the test banner for {SERVER_LABELS[server]}. Check that game server now. "
+                        f"The server accepted the test banner for {SERVER_LABELS[server]}. Check that game server now. "
                         "An enabled feed keeps the test for up to 45 seconds, or advances to queued kills after 10 seconds. "
                         "If the feed is disabled, use `/killfeed action:off` with the same server to clear the test.",
                         ephemeral=True,
@@ -744,7 +743,7 @@ class BroadcastKillfeed(commands.Cog):
             status = "enabled" if server in self.enabled else "disabled"
             text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
             if action == "on":
-                text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable Bifrost's broadcast rotation so it does not overwrite the feed."
+                text += " Polls logs every 16 seconds; queues kills and shows five per page, advancing every 10 seconds while kills are waiting. The final page clears after 45 seconds. Disable automatic broadcast rotation so it does not overwrite the feed."
                 award = self.awards.get(server)
                 text += (f" Challenges enabled: {', '.join(CHALLENGE_NAMES[name] for name in active_challenges(award))}. Rules are announced at the next match start. One VIP prize per player per match."
                          if award else " Awards disabled.")

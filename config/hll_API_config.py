@@ -106,3 +106,8 @@ def get_hll_backend_status(server_name: str | None = None) -> dict[str, Any]:
 
     status["error"] = f"Unsupported HLL backend provider: {provider}"
     return status
+
+def configured_servers(options: dict[str, str]) -> dict[str, str]:
+    """Keep legacy state readable while exposing only the selected provider's servers."""
+    return {name: label for name, label in options.items()
+            if get_hll_backend_provider() in HLL_BACKEND_SERVERS.get(name, {})}

@@ -141,13 +141,13 @@ class WarDiaryExportTests(unittest.TestCase):
     def test_rewrites_retired_7dr_stats_hostname(self) -> None:
         self.assertEqual(
             _normalize_stats_link("https://7dr-stats.hlladmin.com/games/2572"),
-            "https://7drhistostats.hllfrontline.com/games/2572",
+            "https://7drstats.hllfrontline.com/games/2572",
         )
         self.assertEqual(
             WarDiaryCog._crcon_match_api_url(
                 "https://7dr-stats.hlladmin.com/api/get_map_scoreboard?map_id=2572"
             ),
-            "https://7drhistostats.hllfrontline.com/api/get_map_scoreboard?map_id=2572",
+            "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id=2572",
         )
 
     def test_bifrost_server_link_gets_crcon_suffix(self) -> None:

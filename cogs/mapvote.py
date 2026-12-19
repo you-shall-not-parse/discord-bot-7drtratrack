@@ -858,8 +858,11 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         try:
             await asyncio.sleep(ROTATION_TO_NEXT_MAP_DELAY_SECONDS)
             res = await rcon_set_next_map(winner_id)
-            await log_channel.send(f"Backend response (set next map after rotation delay):\n```{res}```")
-            print(f"[MapVote] Set next map after rotation delay: {pretty_name}")
+            await log_channel.send(f"Backend response (next map after rotation delay):\n```{res}```")
+            if isinstance(res, dict) and res.get("failed"):
+                MAPVOTE_LOGGER.warning("Next map check failed: %s", res.get("error"))
+                return
+            print(f"[MapVote] Next map confirmed: {pretty_name}")
         except asyncio.CancelledError:
             return
         except Exception as e:
@@ -1317,11 +1320,22 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         if not isinstance(log_channel, (discord.TextChannel, discord.Thread)):
             log_channel = channel  # Fallback to vote channel
 
+        async def apply_rotation(rotation):
+            result = await rcon_set_rotation(rotation)
+            if not result or result.get("failed") or result.get("error") or result.get("success") is False:
+                self._embed_last_result = "Rotation update failed. Check the game server."
+                await log_channel.send(self._embed_last_result)
+                await self.refresh_status_embed()
+                return None
+            return result
+
         winner_id = None
         tied = self.state.winners_tied()
         if not tied:
             # No votes: use default rotation
-            res = await rcon_set_rotation(DEFAULT_ROTATION)
+            res = await apply_rotation(DEFAULT_ROTATION)
+            if res is None:
+                return
 
             await self.send_broadcast("NO_VOTES")
             self._embed_last_result = "No votes — default map rotation restored."
@@ -1332,14 +1346,16 @@ class MapVote(commands.Cog, name="[API] MapVote"):
                 winner_id = tied[0]
                 pretty = MAP_ID_TO_PRETTY.get(winner_id, winner_id)
                 winner_rotation = build_rotation_with_winner(winner_id)
-                res = await rcon_set_rotation(winner_rotation)
+                res = await apply_rotation(winner_rotation)
+                if res is None:
+                    return
 
                 await self.send_broadcast("WINNER", winner=pretty)
                 self._embed_last_result = f"🏆 Winner: {pretty}"
                 self._schedule_set_next_map(winner_id=winner_id, pretty_name=pretty, log_channel=log_channel)
 
                 await log_channel.send(
-                    f"Backend response (set rotation with winner first; next-map scheduled in {ROTATION_TO_NEXT_MAP_DELAY_SECONDS}s):\n```{res}```"
+                    f"Backend response (set rotation with winner first; next-map follow-up in {ROTATION_TO_NEXT_MAP_DELAY_SECONDS}s):\n```{res}```"
                 )
                 print(f"[MapVote] Vote ended, winner {pretty}")
             else:
@@ -1349,14 +1365,16 @@ class MapVote(commands.Cog, name="[API] MapVote"):
                 pretty_tied = [MAP_ID_TO_PRETTY.get(mid_t, mid_t) for mid_t in tied]
 
                 winner_rotation = build_rotation_with_winner(winner_id)
-                res = await rcon_set_rotation(winner_rotation)
+                res = await apply_rotation(winner_rotation)
+                if res is None:
+                    return
 
                 await self.send_broadcast("TIE", winner=pretty_winner, tied=", ".join(pretty_tied))
                 self._embed_last_result = f"🤝 Tie: {pretty_winner} selected from {', '.join(pretty_tied)}"
                 self._schedule_set_next_map(winner_id=winner_id, pretty_name=pretty_winner, log_channel=log_channel)
 
                 await log_channel.send(
-                    f"Backend response (tie - set rotation with random winner first; next-map scheduled in {ROTATION_TO_NEXT_MAP_DELAY_SECONDS}s):\n```{res}```"
+                    f"Backend response (tie - set rotation with random winner first; next-map follow-up in {ROTATION_TO_NEXT_MAP_DELAY_SECONDS}s):\n```{res}```"
                 )
                 print(f"[MapVote] Tie among {pretty_tied}. Random winner: {pretty_winner}")
 

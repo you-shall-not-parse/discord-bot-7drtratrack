@@ -8,7 +8,7 @@ import os
 import re
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 import requests
@@ -63,6 +63,9 @@ class HLLBackendClient(Protocol):
         ...
 
     async def send_server_broadcast(self, message: str) -> dict[str, Any]:
+        ...
+
+    async def grant_vip_until(self, player_id: str, player_name: str, expires_at: float) -> None:
         ...
 
     async def get_available_maps(self) -> list[dict[str, Any]]:
@@ -257,16 +260,78 @@ class CRCONBackendClient:
         crcon_config = server_config.get("crcon") or {}
         panel_url = str(crcon_config.get("panel_url") or "").strip()
         self.panel_url = panel_url.rstrip("/")
+        if self.panel_url and not self.panel_url.endswith("/api"):
+            self.panel_url += "/api"
+        self._vip_lock = asyncio.Lock()
         self.api_key_env = str(crcon_config.get("api_key_env") or "CRCON_API_KEY")
 
     def _api_key(self) -> str:
         return os.getenv(self.api_key_env, "").strip()
 
+    async def _call(self, endpoint: str, payload: dict | None = None) -> Any:
+        method = "GET" if payload is None else "POST"
+        status, body = await self._request(method, endpoint, payload)
+        if not 200 <= status < 300 or not isinstance(body, dict) or "result" not in body:
+            raise HLLBackendError(f"CRCON {endpoint.split('?')[0]}: invalid response (HTTP {status})")
+        if body.get("failed") or body.get("error") or (method == "POST" and body["result"] is False):
+            raise HLLBackendError(_extract_error_message(body))
+        return body["result"]
+
+    async def _write(self, endpoint: str, **fields) -> dict[str, Any]:
+        result = await self._call(endpoint, fields)
+        return {"success": True, "result": result, "_provider": self.provider}
+
     async def send_server_broadcast(self, message: str) -> dict[str, Any]:
-        raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
+        return await self._write("set_broadcast", message=message)
 
     async def get_killfeed_logs(self) -> list[dict[str, Any]]:
-        raise HLLBackendConfigError("The broadcast kill feed requires the Bifrost backend")
+        events = []
+        for row in await self.get_mapvote_logs():
+            action = str(row.get("action") or "").upper().replace("_", " ")
+            stamp = row.get("timestamp_ms")
+            if not isinstance(stamp, (int, float)) or stamp <= 0:
+                continue
+            data = {"killer": row.get("player_name_1"), "killer_id": row.get("player_id_1"),
+                    "victim": row.get("player_name_2"), "victim_id": row.get("player_id_2"),
+                    "player": row.get("player_name_1"), "player_id": row.get("player_id_1"),
+                    "weapon": row.get("weapon")}
+            if action in {"KILL", "TEAM KILL", "TEAMKILL", "SUICIDE", "MATCH START"} and not data["victim"]:
+                data["message"] = row.get("line_without_time") or row.get("raw") or ""
+            events.append({"action": action, "timestamp_ms": stamp, "data": data})
+        return events
+
+    async def grant_vip_until(self, player_id: str, player_name: str, expires_at: float) -> None:
+        if not player_id.strip() or not player_name.strip() or not math.isfinite(expires_at):
+            raise HLLBackendError("Invalid VIP reward")
+        if expires_at <= time.time():
+            return
+        async with self._vip_lock:
+            vips = await self._call("get_vip_ids")
+            if not isinstance(vips, list) or any(not isinstance(v, dict) or not v.get("player_id") for v in vips):
+                raise HLLBackendError("Invalid CRCON VIP list")
+            for vip in vips:
+                if str(vip["player_id"]) != player_id:
+                    continue
+                expiry = vip.get("vip_expiration")
+                if not expiry:
+                    return
+                try:
+                    current = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+                except ValueError as exc:
+                    raise HLLBackendError("Unrecognised VIP expiry, leaving unchanged") from exc
+                if current.tzinfo is None:
+                    current = current.replace(tzinfo=timezone.utc)
+                if current >= datetime.fromtimestamp(expires_at, timezone.utc):
+                    return
+            if expires_at > time.time():
+                await self._write("add_vip", player_id=player_id, description=player_name,
+                                  expiration=datetime.fromtimestamp(expires_at, timezone.utc).isoformat())
+
+    async def remove_vip(self, player_id: str) -> None:
+        if not player_id.strip():
+            raise HLLBackendError("A player ID is required")
+        async with self._vip_lock:
+            await self._write("remove_vip", player_id=player_id)
 
     def _auth_headers(self) -> dict[str, str]:
         api_key = self._api_key()
@@ -281,10 +346,16 @@ class CRCONBackendClient:
         headers = self._auth_headers()
         if not self.panel_url:
             raise HLLBackendConfigError("CRCON_PANEL_URL is not configured for this server")
+        parsed = urllib.parse.urlsplit(self.panel_url)
+        if (not parsed.hostname or parsed.username or parsed.query or parsed.fragment or
+                (parsed.scheme != "https" and not (
+                    parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                ))):
+            raise HLLBackendConfigError("Use HTTPS or a local loopback URL for the CRCON admin API")
         url = f"{self.panel_url}/{endpoint.lstrip('/')}"
 
         def do_request() -> tuple[int, Any]:
-            response = requests.request(method, url, headers=headers, json=payload, timeout=15)
+            response = requests.request(method, url, headers=headers, json=payload, timeout=15, allow_redirects=False)
             body = response.text or ""
             if not body.strip():
                 return response.status_code, None
@@ -299,88 +370,99 @@ class CRCONBackendClient:
             raise HLLBackendError(str(exc)) from exc
 
     async def resolve_player_id_by_name(self, player_name: str) -> str | None:
-        endpoint = f"get_players_history?player_name={urllib.parse.quote(player_name, safe='')}&page_size=1"
-        status, payload = await self._request("GET", endpoint)
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(payload))
-        if not isinstance(payload, dict) or payload.get("failed") or payload.get("error"):
+        if not player_name.strip():
             return None
-        return _extract_first_player_id(payload.get("result", payload))
+        result = await self._call("get_players_history", {
+            "player_name": player_name.strip(), "exact_name_match": True, "page_size": 2})
+        records = result.get("players") if isinstance(result, dict) else result
+        if not isinstance(records, list) or len(records) != 1:
+            return None
+        record = records[0]
+        if isinstance(record, dict) and record.get("player_id"):
+            return str(record["player_id"])
+        return None
 
-    async def get_mapvote_game_state(self) -> dict[str, Any] | None:
-        status, payload = await self._request("GET", "get_gamestate")
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(payload))
-        if not isinstance(payload, dict) or payload.get("failed") or payload.get("error"):
-            return None
-        result = payload.get("result")
-        return result if isinstance(result, dict) else None
+    async def get_mapvote_game_state(self) -> dict[str, Any]:
+        state = await self._call("get_gamestate")
+        if not isinstance(state, dict):
+            raise HLLBackendError("Invalid CRCON game state")
+        return state
 
     async def get_mapvote_logs(self) -> list[dict[str, Any]]:
-        status, payload = await self._request("GET", "get_recent_logs")
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(payload))
-        if not isinstance(payload, dict) or payload.get("failed") or payload.get("error"):
-            return []
-        result = payload.get("result")
-        logs = result.get("logs") if isinstance(result, dict) else None
-        return [item for item in logs if isinstance(item, dict)] if isinstance(logs, list) else []
+        result = await self._call("get_recent_logs")
+        if not isinstance(result, dict) or not isinstance(result.get("logs"), list):
+            raise HLLBackendError("Invalid CRCON logs")
+        return [row for row in result["logs"] if isinstance(row, dict)]
 
     async def set_mapvote_rotation(self, map_ids: list[str]) -> dict[str, Any]:
-        status, payload = await self._request("POST", "set_map_rotation", {"map_names": map_ids})
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(payload))
-        if isinstance(payload, dict):
-            payload.setdefault("_http_status", status)
-            payload.setdefault("_provider", self.provider)
-            return payload
-        return {"success": True, "result": payload, "_http_status": status, "_provider": self.provider}
+        if not map_ids:
+            raise HLLBackendError("Cannot clear the rotation")
+        return await self._write("set_map_rotation", map_names=map_ids)
 
     async def set_mapvote_next_map(self, map_id: str) -> dict[str, Any]:
-        return await self.set_mapvote_rotation([map_id])
+        # CRCON has no separate set-next-map command. Never truncate the rotation.
+        layer = await self._call("get_next_map")
+        if (not map_id.strip() or map_id.strip().casefold() == "unknown"
+                or not isinstance(layer, dict) or layer.get("id") != map_id):
+            raise HLLBackendError(f"CRCON has not confirmed {map_id} as next map")
+        return {"success": True, "result": map_id, "_provider": self.provider}
 
     async def send_mapvote_message_to_all(self, message: str) -> dict[str, Any]:
-        payload = {"message": message}
-        status, response_payload = await self._request("POST", "message_all_players", payload)
-        if status >= 400 and status not in (404, 405):
-            raise HLLBackendError(_extract_error_message(response_payload))
-
-        unsupported = status in (404, 405)
-        if isinstance(response_payload, dict):
-            response_blob = json.dumps(response_payload, default=str).casefold()
-            if "not found" in response_blob or "unknown endpoint" in response_blob or "no route" in response_blob:
-                unsupported = True
-
-        if unsupported:
-            fallback_status, fallback_payload = await self._request("POST", "server_broadcast", payload)
-            if fallback_status >= 400:
-                raise HLLBackendError(_extract_error_message(fallback_payload))
-            if isinstance(fallback_payload, dict):
-                fallback_payload.setdefault("_http_status", fallback_status)
-                fallback_payload.setdefault("_provider", self.provider)
-                return fallback_payload
-            return {"success": True, "result": fallback_payload, "_http_status": fallback_status, "_provider": self.provider}
-
-        if isinstance(response_payload, dict):
-            response_payload.setdefault("_http_status", status)
-            response_payload.setdefault("_provider", self.provider)
-            return response_payload
-        return {"success": True, "result": response_payload, "_http_status": status, "_provider": self.provider}
+        return await self._write("message_all_players", message=message)
 
     async def get_available_maps(self) -> list[dict[str, Any]]:
-        raise HLLBackendConfigError("Map catalogue requests are only supported by the Bifrost backend")
+        layers = await self._call("get_maps")
+        if not isinstance(layers, list):
+            raise HLLBackendError("Invalid CRCON map list")
+        items = []
+        for layer in layers:
+            if not isinstance(layer, dict) or not layer.get("id"):
+                continue
+            base = layer.get("map") or {}
+            items.append({"mapRconName": layer["id"],
+                          "mapFriendlyName": base.get("pretty_name") or layer.get("pretty_name") or layer["id"],
+                          "gameMode": str(layer.get("game_mode") or "").title(),
+                          "timeOfDay": str(layer.get("environment") or "").title(),
+                          "faction1": (base.get("allies") or {}).get("name"),
+                          "faction2": (base.get("axis") or {}).get("name")})
+        return items
 
     async def change_map(self, map_rcon_name: str) -> dict[str, Any]:
-        raise HLLBackendConfigError("Immediate map changes are only supported by the Bifrost backend")
+        return await self._write("set_map", map_name=map_rcon_name)
+
+    @staticmethod
+    def _sectors(layer_id, rows):
+        if not isinstance(rows, list) or len(rows) != 5 or not all(
+            isinstance(row, list) and all(isinstance(name, str) for name in row) for row in rows
+        ):
+            raise HLLBackendError("Invalid objective rows")
+        return {"mapRconName": layer_id, "variants": [layer_id], "sectors": [
+            {"sector": f"Sector_{i}", "objectives": [{"name": name} for name in row]}
+            for i, row in enumerate(rows, 1)]}
 
     async def get_all_sector_options(self) -> list[dict[str, Any]]:
-        raise HLLBackendConfigError("Sector options require the Bifrost backend")
+        layers = await self._call("get_maps?include=objectives")
+        if not isinstance(layers, list):
+            raise HLLBackendError("Invalid CRCON sector catalogue")
+        return [self._sectors(layer["id"], layer["map"]["objectives"]) for layer in layers
+                if isinstance(layer, dict) and layer.get("id")
+                and len((layer.get("map") or {}).get("objectives") or []) == 5]
 
     async def get_sector_options(self) -> dict[str, Any]:
-        raise HLLBackendConfigError("Sector options require the Bifrost backend")
+        layer = await self._call("get_map")
+        if not isinstance(layer, dict) or not layer.get("id"):
+            raise HLLBackendError("No current CRCON map")
+        return self._sectors(layer["id"], await self._call("get_objective_rows"))
 
     async def set_sector_layout(self, map_rcon_name: str, sectors: list[str]) -> dict[str, Any]:
-        raise HLLBackendConfigError("Sector layouts require the Bifrost backend")
+        if len(sectors) != 5:
+            raise HLLBackendError("Five sectors required")
+        current = await self._call("get_map")
+        if not isinstance(current, dict) or current.get("id") != map_rcon_name:
+            raise HLLBackendError("Map changed before layout could be applied")
+        selected = await self._call("set_game_layout", {
+            "objectives": [None if x == "RANDOM" else x for x in sectors]})
+        return {"success": True, "appliedObjectives": selected if isinstance(selected, list) else []}
 
     async def add_guild_member(
         self,
@@ -394,23 +476,26 @@ class CRCONBackendClient:
     async def remove_guild_member(self, player_id: str) -> None:
         raise HLLBackendConfigError("Guild member sync is only supported by the Bifrost backend")
 
+    async def _admin_role(self, player_id: str) -> str | None:
+        admins = await self._call("get_admin_ids")
+        if not isinstance(admins, list) or not player_id.strip():
+            raise HLLBackendError("Cannot verify existing game admin roles")
+        for admin in admins:
+            if not isinstance(admin, dict) or not admin.get("player_id") or not admin.get("role"):
+                raise HLLBackendError("Invalid CRCON admin list")
+            if str(admin["player_id"]) == player_id:
+                return str(admin["role"])
+        return None
+
     async def grant_admin_cam(self, player_id: str, player_name: str) -> None:
-        quoted_role = urllib.parse.quote(ADMIN_CAM_ROLE, safe="")
-        endpoint = f"add_admin?role={quoted_role}"
-        payload = {
-            "player_id": player_id,
-            "role": ADMIN_CAM_ROLE,
-            "description": player_name,
-        }
-        status, response_payload = await self._request("POST", endpoint, payload)
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(response_payload))
+        if await self._admin_role(player_id):
+            raise HLLBackendError("Player already has game admin access. Existing role left unchanged.")
+        await self._write("add_admin", player_id=player_id, role=ADMIN_CAM_ROLE, description=player_name)
 
     async def revoke_admin_cam(self, player_id: str) -> None:
-        endpoint = f"remove_admin?player_id={urllib.parse.quote(player_id, safe='')}"
-        status, response_payload = await self._request("POST", endpoint, {"player_id": player_id})
-        if status >= 400:
-            raise HLLBackendError(_extract_error_message(response_payload))
+        role = await self._admin_role(player_id)
+        if role and role.casefold() == ADMIN_CAM_ROLE.casefold():
+            await self._write("remove_admin", player_id=player_id)
 
 
 class BifrostBackendClient:
@@ -1109,6 +1194,8 @@ def get_hll_backend_client(server_name: str | None = None) -> HLLBackendClient:
 
     server_config = get_hll_backend_server_config(server_name)
     if provider == "crcon":
+        if not server_config.get("crcon"):
+            raise HLLBackendConfigError(f"No CRCON server configured for {server_name}")
         client: HLLBackendClient = CRCONBackendClient(server_config)
     elif provider == "bifrost":
         client = BifrostBackendClient(server_config)

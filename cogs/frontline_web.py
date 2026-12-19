@@ -77,8 +77,8 @@ BUILDING_REPORT_STATE_PATH = Path(data_path("building_inspector_reports.json"))
 BUILDING_REPORT_STATUSES = ("Submitted", "Under review", "Action required", "Resolved", "Closed")
 KNOWLEDGE_BASE_PATH = Path(__file__).resolve().parent.parent / "liberationapp" / "knowledge_base.json"
 EXTERNAL_LINKS = {
-    "bifrost": "https://frostbite.bifrostgaming.com/hll/guilds/7DR",
-    "history": "https://7drhistostats.hllfrontline.com/",
+    "stats": "https://7drstats.hllfrontline.com/",
+    "history": "https://7drstats.hllfrontline.com/games",
     "kofi": "https://ko-fi.com/7tharmoureddivisonclan",
     "merch": "https://7dr-hll-merch.myshopify.com/",
     "twitch": os.getenv("FRONTLINE_TWITCH_URL", "").strip(),
@@ -1398,6 +1398,19 @@ class FrontlineWeb:
 
     @classmethod
     def _normalise_server_status(cls, raw: dict[str, Any], fallback_name: str) -> dict[str, Any]:
+        if isinstance(raw.get("current_map"), dict):
+            current = raw["current_map"]
+            upcoming = raw.get("next_map") or {}
+            return {
+                "available": True,
+                "name": raw.get("server_name") or fallback_name,
+                "map": current.get("pretty_name") or current.get("id") or "Unknown",
+                "players": int(raw["num_allied_players"]) + int(raw["num_axis_players"]),
+                "time_remaining_seconds": max(0, int(raw.get("time_remaining") or 0)),
+                "next_map": (upcoming.get("pretty_name") or upcoming.get("id") or "")
+                            if isinstance(upcoming, dict) else str(upcoming),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
         payload = cls._coerce_server_data(raw.get("data"))
         team1 = raw.get("team1") if isinstance(raw.get("team1"), dict) else {}
         team2 = raw.get("team2") if isinstance(raw.get("team2"), dict) else {}
@@ -1708,7 +1721,10 @@ class FrontlineWeb:
 
             async def fetch(alias: str, label: str) -> dict[str, Any] | None:
                 status = get_hll_backend_status(alias)
-                if not status.get("server_id"):
+                if status.get("provider") == "crcon":
+                    if not status.get("panel_url") or not status.get("api_key_present"):
+                        return None
+                elif not status.get("server_id"):
                     return None
                 try:
                     raw = await asyncio.wait_for(

@@ -14,7 +14,7 @@ from state_io import atomic_json_dump
 
 from clan_t17_lookup import ClanT17Lookup
 from config import MAIN_GUILD_ID
-from config.hll_API_config import get_hll_backend_status
+from config.hll_API_config import configured_servers, get_hll_backend_status
 from data_paths import data_path
 from hll_API_backend import HLLBackendError, get_hll_backend_client
 
@@ -355,7 +355,8 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
         server="Game server to grant access on",
         duration_hours="How long to grant access for, in hours",
     )
-    @app_commands.choices(server=ADMIN_CAM_SERVER_CHOICES)
+    @app_commands.choices(server=[choice for choice in ADMIN_CAM_SERVER_CHOICES
+                                  if configured_servers({choice.value: choice.name})])
     async def t17admincam(
         self,
         interaction: discord.Interaction,

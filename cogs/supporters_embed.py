@@ -69,7 +69,7 @@ class SupportersEmbed(commands.Cog):
                 "whether it be £5 one off, £1 per month, £3 per month or £5 per month you will recieve the "
                 f"<@&{RAT_PATRON_ROLE_ID}> role.\n\n"
                 "All of your contributions will go towards the running costs of our clan such as server costs, "
-                "bot costs, Bifrost costs.\n\n"
+                "bot and server hosting costs.\n\n"
                 f"By becoming a <@&{RAT_PATRON_ROLE_ID}> you will gain exclusive access to our War Diary channel "
                 f"<#{WAR_DIARY_FORUM_CHANNEL_ID}> which shows all of our clan match results and other exclusive "
                 "perks as we release them!\n\n"

@@ -39,6 +39,7 @@ class EventMapRequestConfigurationTests(unittest.TestCase):
     def test_public_is_default_and_never_falls_back_to_events_id(self):
         config_path = Path(__file__).parents[1] / "config" / "hll_API_config.py"
         with patch.dict(os.environ, {
+            "HLL_BACKEND_PROVIDER": "bifrost",
             "BIFROST_SERVER_ID1": "retired-events",
             "BIFROST_SERVER_ID": "legacy-events",
             "BIFROST_SERVER_ID2": "public-server",
@@ -56,7 +57,7 @@ class EventMapRequestConfigurationTests(unittest.TestCase):
                 servers["server_2"]["bifrost"]["graphql_url"],
                 "https://api.dev.bifrostgaming.com/v1/graphql",
             )
-        with patch.dict(os.environ, {"BIFROST_SERVER_ID2": ""}):
+        with patch.dict(os.environ, {"HLL_BACKEND_PROVIDER": "bifrost", "BIFROST_SERVER_ID2": ""}):
             config = runpy.run_path(str(config_path))
             self.assertEqual(config["get_hll_backend_status"]()["server_id"], "")
             self.assertEqual(config["get_hll_backend_status"]()["server_id_env"], "BIFROST_SERVER_ID2")

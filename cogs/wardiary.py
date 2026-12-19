@@ -73,7 +73,8 @@ CRCON_USER_AGENT: str = (
 	"(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 )
 LEGACY_STATS_BASE_URLS: dict[str, str] = {
-	"7dr-stats.hlladmin.com": "https://7drhistostats.hllfrontline.com",
+	"7drhistostats.hllfrontline.com": "https://7drstats.hllfrontline.com",
+	"7dr-stats.hlladmin.com": "https://7drstats.hllfrontline.com",
 	"rmcevents-stats.hlladmin.com": (
 		"https://frostbite.bifrostgaming.com/hll/leaderboards/servers/39384557d39d/crcon"
 	),

@@ -121,7 +121,7 @@ class EmbedManager(commands.Cog):
         embed2.add_field(
             name=":question: How do I see my in-game stats?",
             value=(
-                "[Here are our HLL server stats](https://frostbite.bifrostgaming.com/hll/leaderboards/servers/9a8cf7bc3af5), you can also delve into a stats tool which goes across multiple servers here https://hllrecords.com/"
+                "[Here are our HLL server stats](https://7drstats.hllfrontline.com/games), you can also delve into a stats tool which goes across multiple servers here https://hllrecords.com/"
             ),
             inline=False
         )

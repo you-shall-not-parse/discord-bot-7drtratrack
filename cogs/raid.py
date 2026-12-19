@@ -49,7 +49,7 @@ MAX_SEED_SCHEDULE_DAYS = 7
 HOME_CLAN_NAME = "7DR"
 HOME_SERVER_STATS_URL = os.getenv(
     "RAID_HOME_STATS_URL",
-    "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/27f605bce0f7",
+    "https://7drstats.hllfrontline.com/",
 ).strip()
 HOME_SERVER_ANNOUNCEMENT = "7DR server is seeding! Hop in for VIP!"
 MAX_VISIBLE_RAIDERS = 28

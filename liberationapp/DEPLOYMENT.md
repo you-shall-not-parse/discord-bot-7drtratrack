@@ -3,12 +3,12 @@
 The original Liberation frontend, API, PostgreSQL, and Redis stack has been
 retired. The Discord bot now hosts the HLL Frontline dashboard on
 `127.0.0.1:7020`, while the independently hosted historic-stats service remains
-on `127.0.0.1:7010`.
+on `127.0.0.1:8091`.
 
 The remotely managed Cloudflare Tunnel publishes both loopback services:
 
 - `hllfrontline.com` -> `http://127.0.0.1:7020`
-- `7drhistostats.hllfrontline.com` -> `http://127.0.0.1:7010`
+- `7drstats.hllfrontline.com` -> `http://127.0.0.1:8091`
 
 `Caddyfile.production` intentionally contains no public site blocks. Do not
 restore them: a public reverse proxy would allow direct-origin Cloudflare
@@ -62,8 +62,8 @@ Verify both the local service and public endpoint:
 ```bash
 curl http://127.0.0.1:7020/api/health
 curl -I https://hllfrontline.com
-curl -I http://127.0.0.1:7010
-curl -I https://7drhistostats.hllfrontline.com
+curl -I http://127.0.0.1:8091
+curl -I https://7drstats.hllfrontline.com
 ```
 
 `/api/health` remains unauthenticated for service monitoring. The homepage,

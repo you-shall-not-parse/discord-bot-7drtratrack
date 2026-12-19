@@ -112,6 +112,10 @@ The officer panel also needs `OFFICER_WEBSITE_PIN` in the server environment and
 is included in the requirements. The disabled legacy LoreCogV2 uses `pdf2image`
 and additionally needs the Ubuntu `poppler-utils` package if enabled.
 
+For the 7DR public HLL server, use [the CRCON migration guide](deploy/crcon-bot.md).
+Run the read-only check before changing the active provider. The bot defaults
+to Bifrost when the provider variable is absent.
+
 Features that manage HLL servers through Bifrost also require
 `BIFROST_CLIENT_ID` and `BIFROST_CLIENT_SECRET`. Public is the default HLL
 server and uses `BIFROST_SERVER_ID2` for map requests, admin cam, and shared
@@ -210,5 +214,5 @@ It mirrors roll-call attendance and Infantry, Recon, and Armour trainee progress
 and includes an authenticated Registered Building Inspector form that sends an
 infringement description and image to the configured Discord channels. An outbound-only
 Cloudflare Tunnel publishes it at `hllfrontline.com`; historic stats remain at
-`7drhistostats.hllfrontline.com`. The dashboard requires the shared `APPPIN`
+`7drstats.hllfrontline.com/games`. The dashboard requires the shared `APPPIN`
 configured in `.env`. See [Frontline deployment](liberationapp/DEPLOYMENT.md).

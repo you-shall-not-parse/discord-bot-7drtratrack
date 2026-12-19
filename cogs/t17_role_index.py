@@ -13,6 +13,7 @@ from state_io import atomic_json_dump
 
 from clan_t17_lookup import ClanT17Lookup
 from config import MAIN_GUILD_ID
+from config.hll_API_config import get_hll_backend_provider
 from data_paths import data_path
 from hll_API_backend import HLLBackendError
 
@@ -543,11 +544,14 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
             self._pending_role_changes.clear()
             try:
                 document, current_members, active_member_ids = await self._build_index_document(guild)
-                sync_results = await self._sync_guild_membership(
-                    current_members,
-                    active_member_ids,
-                    reason=reason,
-                )
+                if get_hll_backend_provider() == "crcon":
+                    # Guild membership is external to CRCON. Keep indexing Discord roles.
+                    sync_results = {member_id: (True, "Discord role indexed locally. External guild sync is off.")
+                                    for member_id in pending_changes}
+                else:
+                    sync_results = await self._sync_guild_membership(
+                        current_members, active_member_ids, reason=reason,
+                    )
             except asyncio.CancelledError:
                 self._pending_role_changes = pending_changes | self._pending_role_changes
                 raise

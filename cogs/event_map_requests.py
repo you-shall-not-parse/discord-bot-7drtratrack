@@ -11,6 +11,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from config.hll_API_config import configured_servers, get_hll_backend_provider
 from clan_t17_lookup import ClanT17Lookup
 from data_paths import data_path
 from hll_API_backend import HLLBackendError, get_hll_backend_client
@@ -42,9 +43,9 @@ PLAYER_CHECK_INTERVAL_SECONDS = 30
 
 PANEL_STATE_PATH = Path(data_path("event_map_request_panel.json"))
 REQUEST_STATE_PATH = Path(data_path("event_map_requests.json"))
-MAP_CACHE_PATH = Path(data_path("public_map_catalogue.json"))
+MAP_CACHE_PATH = Path(data_path("crcon_map_catalogue.json" if get_hll_backend_provider() == "crcon" else "public_map_catalogue.json"))
 HLLV_MAP_CACHE_PATH = Path(data_path("hllv_map_catalogue.json"))
-SECTOR_CACHE_PATH = Path(data_path("public_sector_catalogue.json"))
+SECTOR_CACHE_PATH = Path(data_path("crcon_sector_catalogue.json" if get_hll_backend_provider() == "crcon" else "public_sector_catalogue.json"))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -148,7 +149,7 @@ class AdminCamServerSelect(discord.ui.Select):
             max_values=1,
             options=[
                 discord.SelectOption(label=label, value=server_name)
-                for server_name, label in ADMIN_CAM_SERVER_OPTIONS.items()
+                for server_name, label in configured_servers(ADMIN_CAM_SERVER_OPTIONS).items()
             ],
         )
 
@@ -172,12 +173,12 @@ class AdminCamServerView(discord.ui.View):
 class MapServerSelect(discord.ui.Select):
     def __init__(self) -> None:
         super().__init__(
-            placeholder="Choose Public or HLLV...",
+            placeholder="Choose server...",
             min_values=1,
             max_values=1,
             options=[
                 discord.SelectOption(label=label, value=server_name)
-                for server_name, label in MAP_SERVER_OPTIONS.items()
+                for server_name, label in configured_servers(MAP_SERVER_OPTIONS).items()
             ],
         )
 
@@ -667,19 +668,19 @@ class EventMapRequests(commands.Cog):
         return lines
 
     def build_panel_embed(self) -> discord.Embed:
+        servers = " or ".join(f"**{label}**" for label in configured_servers(MAP_SERVER_OPTIONS).values())
         embed = discord.Embed(
             title="7DR Map & Admin Cam Requests",
             colour=discord.Colour.blue(),
             description=(
-                "Use this panel to request a scouting map on the 7DR **Public** or **HLLV** "
-                "server, or temporary admin cam access on **Public** or **HLLV**.\n\n"
+                f"Use this panel to request a scouting map or temporary admin cam access on {servers}.\n\n"
                 "For a map request, choose the map, game mode, and time-of-day variant. "
                 "Public requests can also choose the midpoint (Sector 3); the other sectors are random. "
                 "A specified midpoint requires at least one player on the server before submitting. "
                 "For admin cam, choose the server and how long you need access.\n\n"
-                "HLLV admin cam uses your HLLV EOS ID, resolved the same way as `/t17admincam`; "
-                "the first lookup requires you to be connected with a matching Discord name.\n\n"
-                "Use **Show My T17 ID** to view your stored HLL T17 ID and profile links.\n\n"
+                + ("HLLV admin cam requires a matching Discord and game name on first connection.\n\n"
+                   if "hllv" in configured_servers(ADMIN_CAM_SERVER_OPTIONS) else "")
+                + "Use **Show My T17 ID** to view your stored HLL T17 ID and profile links.\n\n"
                 "Every request requires staff approval. Approved maps change immediately, "
                 "while approved admin cam requests receive temporary Spectator access."
             ),
@@ -837,11 +838,11 @@ class EventMapRequests(commands.Cog):
             )
         backend_message = str(request.get("backend_message") or "").strip()
         if backend_message:
-            embed.add_field(name="Bifrost", value=backend_message[:1024], inline=False)
+            embed.add_field(name="Server response", value=backend_message[:1024], inline=False)
         backend_error = str(request.get("backend_error") or "").strip()
         if backend_error:
             embed.add_field(
-                name="Last Bifrost error",
+                name="Last server error",
                 value=f"`{backend_error[:1000]}`",
                 inline=False,
             )
@@ -1032,7 +1033,10 @@ class EventMapRequests(commands.Cog):
     @staticmethod
     def _player_count(state) -> int:
         try:
-            counts = [int(state[team]["playerCount"]) for team in ("team1", "team2")]
+            if isinstance(state, dict) and "num_allied_players" in state:
+                counts = [int(state[key]) for key in ("num_allied_players", "num_axis_players")]
+            else:
+                counts = [int(state[team]["playerCount"]) for team in ("team1", "team2")]
         except (KeyError, TypeError, ValueError):
             raise HLLBackendError("Could not determine whether the server has players")
         if any(count < 0 for count in counts):
@@ -1165,7 +1169,7 @@ class EventMapRequests(commands.Cog):
             except HLLBackendError:
                 if isinstance(cached_maps, list) and cached_maps:
                     LOGGER.warning(
-                        "Using stale Bifrost map catalogue for %s",
+                        "Using stale server map catalogue for %s",
                         server_name,
                         exc_info=True,
                     )
@@ -1187,7 +1191,7 @@ class EventMapRequests(commands.Cog):
             )
             if not maps:
                 raise HLLBackendError(
-                    f"Bifrost returned no valid maps for {MAP_SERVER_OPTIONS[server_name]}"
+                    f"The server returned no valid maps for {MAP_SERVER_OPTIONS[server_name]}"
                 )
             atomic_json_dump(
                 cache_path,
@@ -1590,9 +1594,9 @@ class EventMapRequests(commands.Cog):
                         message_key,
                     )
                 failure_label = (
-                    "Bifrost did not grant admin cam access"
+                    "The server did not grant admin cam access"
                     if request_type == "admin_cam"
-                    else "Bifrost could not complete the map/layout request (the map may already have changed)"
+                    else "The server could not complete the map/layout request (the map may already have changed)"
                 )
                 await interaction.followup.send(
                     f"{failure_label}: `{error_message[:1500]}`",
