@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -959,6 +960,13 @@ class EventMapRequests(commands.Cog):
                 ))
         return []
 
+    def waiting_map_target(self) -> str | None:
+        for request in self._requests.values():
+            if (isinstance(request, dict) and request.get("server_name") == PUBLIC_BACKEND_NAME
+                    and request.get("status") == "waiting_for_players"):
+                return request.get("rcon_name")
+        return None
+
     async def _apply_map_request(self, request: dict[str, Any]) -> dict[str, Any]:
         server_name = str(request.get("server_name") or PUBLIC_BACKEND_NAME)
         if server_name not in MAP_SERVER_OPTIONS:
@@ -976,61 +984,70 @@ class EventMapRequests(commands.Cog):
             backend = self._backend(server_name)
             target = str(request["rcon_name"])
             midpoint = str(request.get("midpoint") or "")
-            if not midpoint:
-                return await backend.change_map(target)
-            if server_name != PUBLIC_BACKEND_NAME:
-                raise HLLBackendError("Midpoint requests are only available for Public HLL")
-            if midpoint not in await self._midpoint_options(request):
+            if midpoint and midpoint not in await self._midpoint_options(request):
                 raise HLLBackendError("The selected midpoint is not available for this map variant")
-            if not await self._server_has_players(backend, request):
-                return self._defer_midpoint()
-            # This live read returns the exact variant, unlike friendly game-state names.
+
+            voting = self.bot.get_cog("[API] MapVote")
+            priority = voting.approved_map_request(target) if voting else nullcontext()
+            async with priority:
+                if not midpoint:
+                    if voting:
+                        voting.expect_map_load()
+                    return await backend.change_map(target)
+                return await self._apply_midpoint(request, backend, target, midpoint, voting)
+
+    async def _apply_midpoint(self, request, backend, target, midpoint, voting):
+        if not await self._server_has_players(backend, request):
+            return self._defer_midpoint()
+        # This live read returns the exact variant, unlike friendly game-state names.
+        current = await backend.get_sector_options()
+        request["running_map"] = current["mapRconName"]
+        request.pop("map_queued_empty", None)
+        waiting_for_load = bool(request.get("layout_not_before"))
+        needs_change = current["mapRconName"] != target and not waiting_for_load
+        if needs_change:
+            await backend.change_map(target)
+            request["layout_not_before"] = time.time() + MAP_FLIP_DELAY_SECONDS
+            atomic_json_dump(REQUEST_STATE_PATH, self._requests, indent=2, ensure_ascii=False)
+            # Always re-read after the map-change wait, even if persistence
+            # took long enough that the deadline has already passed.
+            remaining = max(0, float(request["layout_not_before"]) - time.time())
+            await asyncio.sleep(remaining)
             current = await backend.get_sector_options()
-            request["running_map"] = current["mapRconName"]
-            request.pop("map_queued_empty", None)
-            waiting_for_load = bool(request.get("layout_not_before"))
-            needs_change = current["mapRconName"] != target and not waiting_for_load
-            if needs_change:
-                await backend.change_map(target)
-                request["layout_not_before"] = time.time() + MAP_FLIP_DELAY_SECONDS
-                atomic_json_dump(REQUEST_STATE_PATH, self._requests, indent=2, ensure_ascii=False)
-                # Always re-read after the map-change wait, even if persistence
-                # took long enough that the deadline has already passed.
-                remaining = max(0, float(request["layout_not_before"]) - time.time())
+        else:
+            remaining = float(request.get("layout_not_before") or 0) - time.time()
+            if remaining > 0:
                 await asyncio.sleep(remaining)
                 current = await backend.get_sector_options()
-            else:
-                remaining = float(request.get("layout_not_before") or 0) - time.time()
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
-                    current = await backend.get_sector_options()
-            # Players can leave while the map is loading. Never send a layout
-            # mutation to an empty server, even after a successful map flip.
+        # Players can leave while the map is loading. Never send a layout
+        # mutation to an empty server, even after a successful map flip.
+        if not await self._server_has_players(backend, request):
+            return self._defer_midpoint()
+        # The backend can still report the previous map after 90 seconds.
+        # Keep checking automatically without issuing another map flip.
+        for _ in range(MAP_LOAD_RECHECKS):
+            if current["mapRconName"] == target:
+                break
+            await asyncio.sleep(MAP_LOAD_CHECK_INTERVAL_SECONDS)
             if not await self._server_has_players(backend, request):
                 return self._defer_midpoint()
-            # The backend can still report the previous map after 90 seconds.
-            # Keep checking automatically without issuing another map flip.
-            for _ in range(MAP_LOAD_RECHECKS):
-                if current["mapRconName"] == target:
-                    break
-                await asyncio.sleep(MAP_LOAD_CHECK_INTERVAL_SECONDS)
-                if not await self._server_has_players(backend, request):
-                    return self._defer_midpoint()
-                current = await backend.get_sector_options()
-            request["running_map"] = current["mapRconName"]
-            if current["mapRconName"] != target:
-                request.pop("layout_not_before", None)
-                raise HLLBackendError(
-                    "The requested map is not running yet after automatic load checks. "
-                    "The layout was not applied; retry approval when it has loaded."
-                )
-            # The all-map catalogue is a union across variants. Validate against
-            # the live variant before issuing the layout mutation.
-            if midpoint not in self._sector_three_names(current) or len(current.get("sectors", [])) != 5:
-                raise HLLBackendError("The selected midpoint is not supported by the running map variant")
-            result = await backend.set_sector_layout(target, ["RANDOM", "RANDOM", midpoint, "RANDOM", "RANDOM"])
-            request["applied_objectives"] = result.get("appliedObjectives", [])
-            return result
+            current = await backend.get_sector_options()
+        request["running_map"] = current["mapRconName"]
+        if current["mapRconName"] != target:
+            request.pop("layout_not_before", None)
+            raise HLLBackendError(
+                "The requested map is not running yet after automatic load checks. "
+                "The layout was not applied; retry approval when it has loaded."
+            )
+        # The all-map catalogue is a union across variants. Validate against
+        # the live variant before issuing the layout mutation.
+        if midpoint not in self._sector_three_names(current) or len(current.get("sectors", [])) != 5:
+            raise HLLBackendError("The selected midpoint is not supported by the running map variant")
+        if voting:
+            voting.expect_map_load(restart=True)
+        result = await backend.set_sector_layout(target, ["RANDOM", "RANDOM", midpoint, "RANDOM", "RANDOM"])
+        request["applied_objectives"] = result.get("appliedObjectives", [])
+        return result
 
     @staticmethod
     def _player_count(state) -> int:

@@ -1,9 +1,12 @@
 import asyncio
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from types import SimpleNamespace
 import json
 
+from cogs import mapvote
 from cogs.event_map_requests import EventMapRequests, MidpointView
 from hll_API_backend import HLLBackendError
 from cogs.frontline_web import FrontlineWeb
@@ -25,6 +28,8 @@ def live(map_name="carentan_warfare", midpoints=("TOWN CENTER", "TRAIN STATION")
 class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cog = object.__new__(EventMapRequests)
+        self.cog.bot = MagicMock()
+        self.cog.bot.get_cog.return_value = None
         self.cog._server_map_locks = {}
         self.request = {"server_name": "server_2", "rcon_name": "carentan_warfare", "midpoint": "TOWN CENTER"}
         self.cog._requests = {"1": self.request}
@@ -40,6 +45,166 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.cog._backend = MagicMock(return_value=self.backend)
         self.save = patch("cogs.event_map_requests.atomic_json_dump").start()
         self.addCleanup(patch.stopall)
+
+    def attach_voting(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch.object(mapvote, "MAPVOTE_STATE_FILE", str(Path(tmp.name) / "vote.json")).start()
+        bot = self.cog.bot
+        bot.get_cog.side_effect = lambda name: self.cog if name == "EventMapRequests" else voting
+        voting = mapvote.MapVote(bot)
+        voting.ensure_embed = AsyncMock()
+        voting._schedule_broadcast_start = AsyncMock()
+        voting._fast_forward_match_log_cursor = AsyncMock()
+        voting._last_gamestate = self.game("foy_warfare")
+        voting.state.reset_for_match(voting._last_gamestate)
+        voting.state.record_vote(42, "hill400_warfare")
+        voting.state.vote_channel = MagicMock()
+        self.rotation = patch.object(mapvote, "rcon_set_rotation", new_callable=AsyncMock).start()
+        return voting
+
+    @staticmethod
+    def game(layer):
+        return {"current_map_id": layer, "current_map_pretty": layer,
+                "time_remaining": 3600, "axis_players": 4, "allied_players": 2}
+
+    async def test_map_approval_cancels_then_reopens_only_on_requested_layer(self):
+        voting = self.attach_voting()
+        old = voting.state
+        tasks = [asyncio.create_task(asyncio.sleep(60)) for _ in range(2)]
+        voting._broadcast_start_task, voting._set_next_map_task = tasks
+        self.request.pop("midpoint")
+
+        async def change(target):
+            self.assertFalse(old.active)
+            self.assertFalse(voting.state.active)
+            self.assertIn("cancelled", voting.build_embed("REQUEST", None).description)
+            await voting.tick_task.coro(voting)
+            return {"success": True}
+
+        self.backend.change_map.side_effect = change
+        await self.cog._apply_map_request(self.request)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertTrue(all(task.cancelled() for task in tasks))
+        await voting.end_vote_and_queue(self.game("foy_warfare"))
+        self.rotation.assert_not_awaited()
+        voting._get_latest_match_start_id = AsyncMock(return_value=None)
+        voting.get_cached_gamestate = AsyncMock(side_effect=[
+            self.game("foy_warfare"), self.game("carentan_warfare"),
+        ])
+        await voting.tick_task.coro(voting)
+        self.assertFalse(voting.state.active)
+        await voting.tick_task.coro(voting)
+        self.assertTrue(voting.state.active)
+        self.assertEqual(voting.state.user_votes, {})
+        self.assertNotIn("carentan_warfare", voting.state.options.values())
+        self.rotation.assert_not_awaited()
+
+    async def test_midpoint_waits_for_final_restart_even_after_bot_restart(self):
+        voting = self.attach_voting()
+        self.backend.get_sector_options.side_effect = [live("foy_warfare"), live()]
+
+        async def during_load(seconds):
+            await voting.tick_task.coro(voting)
+            self.assertFalse(voting.state.active)
+
+        with patch("cogs.event_map_requests.asyncio.sleep", side_effect=during_load):
+            await self.cog._apply_map_request(self.request)
+        self.backend.change_map.assert_awaited_once()
+        self.backend.set_sector_layout.assert_awaited_once()
+        restored = mapvote.MapVote(self.cog.bot)
+        restored.get_cached_gamestate = AsyncMock(return_value=self.game("carentan_warfare"))
+        restored.ensure_embed = AsyncMock()
+        restored._schedule_broadcast_start = AsyncMock()
+        restored._fast_forward_match_log_cursor = AsyncMock()
+        stamp = restored._requested_map["command_ms"]
+        restored._get_latest_match_start_id = AsyncMock(side_effect=[stamp - 90000, stamp + 1000])
+        await restored.tick_task.coro(restored)
+        self.assertFalse(restored.state.active)
+        await restored.tick_task.coro(restored)
+        self.assertTrue(restored.state.active)
+        self.rotation.assert_not_awaited()
+
+    async def test_deferred_request_holds_and_preserves_staff_disable(self):
+        voting = self.attach_voting()
+        voting.mapvote_enabled = False
+        self.backend.get_mapvote_game_state.return_value = {"num_allied_players": 0, "num_axis_players": 0}
+        result = await self.cog._apply_map_request(self.request)
+        self.assertTrue(result["deferred"])
+        self.request["status"] = "waiting_for_players"
+        restored = mapvote.MapVote(self.cog.bot)
+        self.assertEqual(restored._requested_map["target"], self.request["rcon_name"])
+        self.assertFalse(restored.mapvote_enabled)
+        await restored.tick_task.coro(restored)
+        self.assertFalse(restored.state.active)
+        self.rotation.assert_not_awaited()
+
+    async def test_invalid_midpoint_leaves_ballot_alone(self):
+        voting = self.attach_voting()
+        self.request["midpoint"] = "invalid"
+        with self.assertRaises(HLLBackendError):
+            await self.cog._apply_map_request(self.request)
+        self.assertTrue(voting.state.active)
+        self.assertEqual(voting.state.winner(), "hill400_warfare")
+
+    async def test_rejected_change_does_not_keep_voting_paused(self):
+        voting = self.attach_voting()
+        self.request.pop("midpoint")
+        self.backend.change_map.side_effect = HLLBackendError("denied")
+        with self.assertRaises(HLLBackendError):
+            await self.cog._apply_map_request(self.request)
+        voting.get_cached_gamestate = AsyncMock(return_value=self.game("foy_warfare"))
+        await voting.tick_task.coro(voting)
+        self.assertTrue(voting.state.active)
+        self.rotation.assert_not_awaited()
+
+    async def test_approval_during_match_end_lookup_prevents_winner_write(self):
+        voting = self.attach_voting()
+        voting.bot.get_channel.return_value = None
+        lookup = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fetch_channel(channel_id):
+            lookup.set()
+            await release.wait()
+            return None
+
+        voting.bot.fetch_channel = fetch_channel
+
+        async def finish():
+            async with voting._vote_lock:
+                await voting.end_vote_and_queue(self.game("foy_warfare"))
+
+        finishing = asyncio.create_task(finish())
+        await lookup.wait()
+        self.request.pop("midpoint")
+        approval = asyncio.create_task(self.cog._apply_map_request(self.request))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(finishing, approval)
+        self.backend.change_map.assert_awaited_once_with("carentan_warfare")
+        self.rotation.assert_not_awaited()
+
+    async def test_denial_and_admin_cam_approval_leave_ballot_active(self):
+        voting = self.attach_voting()
+        self.cog._request_lock = asyncio.Lock()
+        self.cog._can_approve = MagicMock(return_value=True)
+        self.cog._request_embed = MagicMock()
+        self.cog._refresh_panel_embed = AsyncMock()
+        self.cog._grant_admin_cam_request = AsyncMock(return_value={"expires_at": 12345})
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=456), message=SimpleNamespace(id=1, edit=AsyncMock()),
+            response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
+        )
+        self.request["status"] = "pending"
+        await self.cog.resolve_request(interaction, approved=False)
+        self.assertEqual(self.request["status"], "denied")
+        self.request.update(status="pending", request_type="admin_cam")
+        await self.cog.resolve_request(interaction, approved=True)
+        self.assertEqual(self.request["status"], "approved")
+        self.assertTrue(voting.state.active)
+        self.assertEqual(voting.state.winner(), "hill400_warfare")
+        self.rotation.assert_not_awaited()
 
     async def test_same_exact_map_sets_layout_without_map_flip_or_delay(self):
         with patch("cogs.event_map_requests.asyncio.sleep", new_callable=AsyncMock) as sleep:

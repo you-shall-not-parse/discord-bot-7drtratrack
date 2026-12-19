@@ -197,6 +197,8 @@ Slash commands: `/mapvote_enable`, `/mapvote_disable`.
 
 Members vote in <#1583904480204693595>. Voting closes two minutes before match end.
 
+Approving a Public map or midpoint request cancels the current ballot without applying its winner or the default rotation. Voting resumes with an empty ballot when CRCON reports the requested layer. For a midpoint or a reload of the same layer, the bot also waits for a new match start. A request waiting for players keeps voting paused. Denials and admin camera decisions leave voting alone. A staff disable stays in effect.
+
 Staff can enable or disable voting. A winner goes first in the CRCON rotation. The bot checks the next map after 60 seconds. No votes or disabling voting restores the six-map default rotation.
 
 ## `HLLInfLeaderboard.py`

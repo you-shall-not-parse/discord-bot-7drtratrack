@@ -6,6 +6,7 @@ import os
 import json
 import random
 import logging
+from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from state_io import atomic_json_dump
 from datetime import datetime, timezone, timedelta
@@ -480,6 +481,16 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         self.saved_message_id = persisted.get("message_id") if same_channel else None
         self.saved_channel_id = MAPVOTE_CHANNEL_ID
         self.mapvote_enabled = persisted.get("mapvote_enabled", True) if same_channel else True
+        self._vote_lock = asyncio.Lock()
+        self._requested_map = persisted.get("requested_map") if same_channel else None
+        # Only the request cog knows whether an unfinished approval is still
+        # waiting for players or was returned to staff on restart.
+        requests = bot.get_cog("EventMapRequests")
+        waiting = requests.waiting_map_target() if requests else None
+        if isinstance(waiting, str) and waiting:
+            self._requested_map = {"target": waiting}
+        elif self._requested_map and not self._requested_map.get("command_ms"):
+            self._requested_map = None
         self.last_processed_log_id: int | None = persisted.get("last_processed_log_id")
         # If previously stored small incremental IDs, reset to None so we don't skip timestamp_ms logs
         if self.last_processed_log_id and self.last_processed_log_id < 10_000_000_000:
@@ -547,8 +558,78 @@ class MapVote(commands.Cog, name="[API] MapVote"):
             "channel_id": self.saved_channel_id,
             "mapvote_enabled": self.mapvote_enabled,
             "last_processed_log_id": self.last_processed_log_id,
+            "requested_map": self._requested_map,
         }
         save_persistent_state(data)
+
+    @asynccontextmanager
+    async def approved_map_request(self, target: str):
+        """Serialize CRCON rotation writes with staff-approved map and layout changes."""
+        # Signal priority before waiting for a poll that may already be
+        # fetching match-end logs. An in-flight rotation must finish first.
+        self._requested_map = {"target": target}
+        self.state.active = False
+        self._cancel_task("_broadcast_start_task", extra_reset_attrs=["_broadcast_start_scheduled_for_match_id"])
+        self._cancel_task("_set_next_map_task")
+        try:
+            async with self._vote_lock:
+                previous = self.state
+                self.state = VoteState()
+                self.state.match_map_id = previous.match_map_id
+                if self.vote_view:
+                    self.vote_view.stop()
+                    self.vote_view = None
+                self._embed_vote_notice = self._embed_last_result = None
+                self._save_state_file()
+                await self.ensure_embed("REQUEST", self._last_gamestate)
+                yield
+        except (Exception, asyncio.CancelledError):
+            # The map may already have flipped before a layout failure.
+            # Re-read CRCON before opening a fresh ballot.
+            self._requested_map = None
+            self.state.match_map_id = None
+            self._save_state_file()
+            raise
+        finally:
+            self._last_gamestate_ts = 0
+
+    def expect_map_load(self, *, restart: bool = False):
+        # A layout restarts the same layer. Its first load during the 90-second
+        # wait must never count as the start of the requested layout.
+        current = (self._last_gamestate or {}).get("current_map_id") or self.state.match_map_id
+        self._requested_map.update(
+            command_ms=int(datetime.now(timezone.utc).timestamp()) * 1000,
+            require_start=restart or current == self._requested_map["target"],
+        )
+        self._save_state_file()
+
+    async def _resume_requested_map(self, gs):
+        request = self._requested_map
+        command_ms = request.get("command_ms")
+        if not command_ms or not gs or not gs.get("current_map_id"):
+            return
+        if gs.get("time_remaining", 0) <= VOTE_END_OFFSET_SECONDS:
+            return
+        if gs["current_map_id"] != request["target"]:
+            # A restart may have missed the entire requested round. Only a
+            # subsequent match start can release an obsolete request.
+            started = await self._get_latest_match_start_id()
+            if not started or started < command_ms + 300_000:
+                return
+        elif request["require_start"]:
+            started = await self._get_latest_match_start_id()
+            if not started or started < command_ms:
+                return
+        # Ignore MATCH ENDED from the cancelled round, including delayed logs.
+        confirmed_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        await self._fast_forward_match_log_cursor()
+        if self._requested_map is not request:
+            return
+        self.last_processed_log_id = max(self.last_processed_log_id or 0, confirmed_ms)
+        self._requested_map = None
+        self._save_state_file()
+        if self.mapvote_enabled:
+            await self.start_vote(gs)
 
     # ---------------- Lifecycle ----------------
 
@@ -588,7 +669,10 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         if not cfg.get("enabled", True):
             return
 
+        state = self.state
         match_id = await self._get_latest_match_start_id()
+        if state is not self.state or not state.active:
+            return
 
         # If we can't identify the match, just schedule from "now" as best-effort.
         if not match_id:
@@ -712,6 +796,8 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         log_channel: discord.abc.Messageable,
     ):
         self._cancel_task("_set_next_map_task")
+        if self._requested_map or not self.mapvote_enabled:
+            return
         self._set_next_map_task = asyncio.create_task(
             self._set_next_map_after_delay(
                 winner_id=winner_id,
@@ -786,6 +872,8 @@ class MapVote(commands.Cog, name="[API] MapVote"):
             print("[MapVote] message_all_players failed:", resp)
 
     async def send_broadcast(self, key: str, **fmt_kwargs):
+        if self._requested_map or not self.mapvote_enabled:
+            return
         cfg = BROADCAST_SCHEDULE.get(key)
         if not cfg:
             print(f"[MapVote] Unknown broadcast key: {key}")
@@ -816,6 +904,12 @@ class MapVote(commands.Cog, name="[API] MapVote"):
     async def mapvote_enable_cmd(self, interaction: discord.Interaction):
         # If already enabled, still force-start vote if a match is active and no vote running
         await interaction.response.send_message("Enabling map voting…", ephemeral=True)
+
+        if self._requested_map:
+            self.mapvote_enabled = True
+            self._save_state_file()
+            await interaction.followup.send("Voting will resume when the approved map loads.", ephemeral=True)
+            return
 
         # Do NOT replay historical match logs when coming back online.
         # Fast-forward the cursor first, then enable voting.
@@ -867,13 +961,16 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         self.state.warning_sent = False
         self._save_state_file()
 
-        if DEFAULT_ROTATION:
-            await rcon_set_rotation(DEFAULT_ROTATION)
-
-        await interaction.response.send_message(
-            "⛔ Map voting has been **disabled** and the **default map rotation** has been restored.",
-            ephemeral=True
-        )
+        await interaction.response.defer(ephemeral=True)
+        notice = "Voting disabled. The approved map request keeps priority."
+        if not self._requested_map:
+            async with self._vote_lock:
+                if not self._requested_map:
+                    result = await rcon_set_rotation(DEFAULT_ROTATION)
+                    notice = ("Voting disabled. The default rotation could not be restored."
+                              if not result or result.get("failed")
+                              else "Voting disabled. The default rotation has been restored.")
+        await interaction.followup.send(notice, ephemeral=True)
         await self.refresh_status_embed()
 
     # --------------------------------------------------
@@ -902,7 +999,14 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         embed.set_footer(text=server_name)
 
         # Status-specific description + image
-        if status == "OFFLINE":
+        if status == "REQUEST":
+            target = self._requested_map["target"]
+            pretty = MAP_ID_TO_PRETTY.get(target, target)
+            embed.description = (
+                f"Staff approved **{pretty}**. The previous vote has been cancelled.\n\n"
+                "A fresh vote will open when the requested map and layout are ready."
+            )
+        elif status == "OFFLINE":
             embed.description = (
                 "⚠️ **HLL backend unreachable or server offline.**\n\n"
                 "Map voting is currently **offline**.\n"
@@ -1053,6 +1157,8 @@ class MapVote(commands.Cog, name="[API] MapVote"):
                     print("[MapVote] Failed to fetch existing mapvote message:", e)
                     return None
 
+            if self._requested_map:
+                status = "REQUEST" if self.mapvote_enabled else "DISABLED"
             embed = self.build_embed(status, gs)
 
             # Attach view only when voting is active
@@ -1117,7 +1223,7 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
     async def start_vote(self, gs: dict):
         """Start a new vote for the given match."""
-        if gs.get("time_remaining", 0) <= VOTE_END_OFFSET_SECONDS:
+        if self._requested_map or not self.mapvote_enabled or gs.get("time_remaining", 0) <= VOTE_END_OFFSET_SECONDS:
             return
         # Reset embed-only notices for new match
         self._embed_vote_notice = None
@@ -1144,6 +1250,8 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
     async def end_vote_and_queue(self, gs: dict):
         """End the current vote and update map rotation."""
+        if not self.state.active or self._requested_map:
+            return
         self.state.active = False
         self._cancel_task("_broadcast_start_task", extra_reset_attrs=["_broadcast_start_scheduled_for_match_id"])
         self._embed_vote_notice = None
@@ -1164,7 +1272,11 @@ class MapVote(commands.Cog, name="[API] MapVote"):
             log_channel = channel  # Fallback to vote channel
 
         async def apply_rotation(rotation):
+            if self._requested_map or not self.mapvote_enabled:
+                return None
             result = await rcon_set_rotation(rotation)
+            if self._requested_map or not self.mapvote_enabled:
+                return None
             if not result or result.get("failed") or result.get("error") or result.get("success") is False:
                 self._embed_last_result = "Rotation update failed. Check the game server."
                 await log_channel.send(self._embed_last_result)
@@ -1229,7 +1341,20 @@ class MapVote(commands.Cog, name="[API] MapVote"):
     # --------------------------------------------------
     @tasks.loop(seconds=EMBED_UPDATE_INTERVAL)
     async def tick_task(self):
-        gs = await self.get_cached_gamestate(force=False)
+        # A midpoint change can take several minutes. Skip these ticks instead
+        # of replaying missed polls when the map lock is released.
+        if self._vote_lock.locked():
+            return
+        async with self._vote_lock:
+            await self._tick_vote()
+
+    async def _tick_vote(self):
+        if self._requested_map and not self._requested_map.get("command_ms"):
+            return
+        gs = await self.get_cached_gamestate(force=bool(self._requested_map))
+        if self._requested_map:
+            await self._resume_requested_map(gs)
+            return
         status = classify_status(gs, self.mapvote_enabled)
 
         # Status-based behaviour
