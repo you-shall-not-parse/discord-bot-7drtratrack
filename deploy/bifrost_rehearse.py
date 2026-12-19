@@ -32,7 +32,20 @@ def main():
         raise SystemExit("Insufficient free space for snapshot and rehearsal")
     stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
     db = "bf_rehearsal_" + stamp + "_" + secrets.token_hex(4)
-    folder = Path(tempfile.mkdtemp(prefix="before-bifrost-" + stamp + "-", dir=Path.home()))
+    dump = backup("before-bifrost-" + stamp + "-")
+    print("Creating isolated database:", db, flush=True)
+    docker("createdb", "-T", "template0", db)
+    with dump.open("rb") as stream:
+        docker("pg_restore", "--single-transaction", "--no-owner", "--no-acl",
+               "-d", db, stdin=stream)
+    print("Restore passed. Importing into", db, flush=True)
+    docker("psql", "-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-d", db,
+           input=sql, stderr=subprocess.PIPE)
+    print("Rehearsal passed. Retained clone:", db, flush=True)
+
+
+def backup(prefix):
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=Path.home()))
     print("Private backup folder:", folder, flush=True)
     dump = folder / "rcon.dump"
     partial = folder / "rcon.dump.partial"
@@ -47,15 +60,7 @@ def main():
     partial.rename(dump)
     (folder / "SHA256SUMS").write_text(digest + "  rcon.dump\n", encoding="ascii")
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=folder, check=True)
-    print("Creating isolated database:", db, flush=True)
-    docker("createdb", "-T", "template0", db)
-    with dump.open("rb") as stream:
-        docker("pg_restore", "--single-transaction", "--no-owner", "--no-acl",
-               "-d", db, stdin=stream)
-    print("Restore passed. Importing into", db, flush=True)
-    docker("psql", "-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-d", db,
-           input=sql, stderr=subprocess.PIPE)
-    print("Rehearsal passed. Retained clone:", db, flush=True)
+    return dump
 
 
 if __name__ == "__main__":

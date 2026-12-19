@@ -189,5 +189,6 @@ backup-*.tar.gz*
 *.filepart
 oci-backups/
 *.rehearsal.pyz
+*.live.pyz
 *.preflight.sql.gz
 7DR-HLL-only-*.zip
