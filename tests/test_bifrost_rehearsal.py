@@ -38,17 +38,21 @@ class Rehearsal(unittest.TestCase):
 
     def test_clone_only(self):
         calls = self.simulate()
+        self.assertEqual(calls[0][0][:4], ["sudo", "-n", "docker", "exec"])
+        self.assertIn("SELECT pg_database_size(current_database())", calls[0][0])
+        self.assertTrue(all(cmd[:3] == ["sudo", "-n", "docker"]
+                            for cmd, _ in calls if cmd[0] == "sudo"))
         db = next(cmd[-1] for cmd, _ in calls if "createdb" in cmd)
         self.assertRegex(db, r"^bf_rehearsal_\d{8}_\d{6}_[a-f0-9]{8}$")
         self.assertEqual([cmd[-1] for cmd, body in calls if body], [db])
         self.assertEqual([cmd[-1] for cmd, _ in calls if "--single-transaction" in cmd], [db])
 
     def test_abort_before_import(self):
-        for stage in ("pg_dump", "createdb", "pg_restore"):
+        for stage in ("psql", "pg_dump", "createdb", "pg_restore"):
             self.assertFalse(any(body for _, body in self.simulate(stage)))
 
     def test_private_bundle_if_present(self):
-        path = Path.home() / "Downloads/7DR-HLL-only-2026-12-18.rehearsal.pyz"
+        path = Path.home() / "Downloads/7DR-HLL-only-2026-12-18.v2.rehearsal.pyz"
         if not path.exists():
             self.skipTest("Private 7DR archive unavailable")
         with ZipFile(path) as z:

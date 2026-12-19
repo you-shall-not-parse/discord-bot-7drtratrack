@@ -23,7 +23,8 @@ def main():
     os.umask(0o077)
     with zipfile.ZipFile(sys.argv[0]) as bundle:
         sql = bundle.read("rehearse.sql")
-    subprocess.run(["sudo", "-v"], check=True)
+    # A command-specific NOPASSWD rule may allow docker but still prompt for sudo -v.
+    # Test access with the actual read-only query before creating any backup files.
     size = int(docker("psql", "-XAt", "-d", "rcon", "-c",
                       "SELECT pg_database_size(current_database())",
                       stdout=subprocess.PIPE).stdout)

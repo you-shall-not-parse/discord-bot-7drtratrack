@@ -68,7 +68,7 @@ def bundle(source):
         csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\n").writerows(data)
         sql = sql.replace("-- COPY " + table, f"COPY {table} FROM STDIN WITH (FORMAT csv);\n"
                           + buf.getvalue() + "\\.")
-    target = source.with_suffix(".rehearsal.pyz")
+    target = source.with_suffix(".v2.rehearsal.pyz")
     with ZipFile(target, "x", compression=ZIP_DEFLATED) as out:
         out.write(HERE / "bifrost_rehearse.py", "__main__.py")
         out.writestr("rehearse.sql", sql)
