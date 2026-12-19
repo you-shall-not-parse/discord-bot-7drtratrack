@@ -1385,19 +1385,7 @@ class FrontlineWeb:
         return groups
 
     @staticmethod
-    def _coerce_server_data(value: object) -> dict[str, Any]:
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, str):
-            try:
-                parsed = json.loads(value)
-            except json.JSONDecodeError:
-                return {}
-            return parsed if isinstance(parsed, dict) else {}
-        return {}
-
-    @classmethod
-    def _normalise_server_status(cls, raw: dict[str, Any], fallback_name: str) -> dict[str, Any]:
+    def _normalise_server_status(raw: dict[str, Any], fallback_name: str) -> dict[str, Any]:
         if isinstance(raw.get("current_map"), dict):
             current = raw["current_map"]
             upcoming = raw.get("next_map") or {}
@@ -1411,38 +1399,7 @@ class FrontlineWeb:
                             if isinstance(upcoming, dict) else str(upcoming),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
-        payload = cls._coerce_server_data(raw.get("data"))
-        team1 = raw.get("team1") if isinstance(raw.get("team1"), dict) else {}
-        team2 = raw.get("team2") if isinstance(raw.get("team2"), dict) else {}
-
-        def first(*keys: str) -> str:
-            for key in keys:
-                value = payload.get(key)
-                if value not in (None, ""):
-                    return str(value)
-            return ""
-
-        current_map = first("currentMap", "current_map", "map", "mapName", "map_name", "server.map.name")
-        game_mode = first("currentGameMode", "current_game_mode", "gameMode", "gamemode", "server.map.gamemode")
-        players = 0
-        for team in (team1, team2):
-            try:
-                players += int(team.get("playerCount") or 0)
-            except (TypeError, ValueError):
-                pass
-        try:
-            remaining = int(raw.get("matchTimeRemainingSeconds") or 0)
-        except (TypeError, ValueError):
-            remaining = 0
-        return {
-            "available": True,
-            "name": first("serverName", "server_name", "server", "name", "server.name") or fallback_name,
-            "map": " ".join(part for part in (current_map, game_mode) if part) or "Unknown",
-            "players": players,
-            "time_remaining_seconds": max(0, remaining),
-            "next_map": str(raw.get("nextMap") or ""),
-            "updated_at": str(raw.get("timestamp") or datetime.now(timezone.utc).isoformat()),
-        }
+        raise ValueError("Missing CRCON current map")
 
     @staticmethod
     def _server_status_channel_ids() -> tuple[int, ...]:
@@ -1641,11 +1598,7 @@ class FrontlineWeb:
 
     @staticmethod
     def _is_public_status(payload: dict[str, Any]) -> bool:
-        if re.search(r"\bpublic\b", str(payload.get("name") or ""), re.IGNORECASE):
-            return True
-        server_id = str(payload.get("server_id") or "").casefold()
-        configured_id = os.getenv("BIFROST_SERVER_ID2", "").strip().casefold()
-        return bool(server_id and configured_id and server_id == configured_id)
+        return bool(re.search(r"\bpublic\b", str(payload.get("name") or ""), re.IGNORECASE))
 
     async def _discord_server_status_payload(self, channel_ids: tuple[int, ...]) -> list[dict[str, Any]]:
         results: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -1711,20 +1664,15 @@ class FrontlineWeb:
             webhook_payload = []
             if channel_ids:
                 webhook_payload = await self._discord_server_status_payload(channel_ids)
-                if any(self._is_public_status(payload) for payload in webhook_payload):
-                    self._server_status_cache = (time.monotonic(), webhook_payload)
-                    return webhook_payload
-                logger.info("Public server webhook status is missing; using its configured HLL backend")
+                # Public always comes from CRCON, even if a stale webhook is pinned.
+                webhook_payload = [row for row in webhook_payload if not self._is_public_status(row)]
 
             from config.hll_API_config import get_hll_backend_status
             from hll_API_backend import get_hll_backend_client
 
             async def fetch(alias: str, label: str) -> dict[str, Any] | None:
                 status = get_hll_backend_status(alias)
-                if status.get("provider") == "crcon":
-                    if not status.get("panel_url") or not status.get("api_key_present"):
-                        return None
-                elif not status.get("server_id"):
+                if not status.get("panel_url") or not status.get("api_key_present"):
                     return None
                 try:
                     raw = await asyncio.wait_for(

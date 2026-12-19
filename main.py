@@ -71,23 +71,12 @@ def validate_runtime_configuration() -> None:
         raise RuntimeError("DISCORD_BOT_TOKEN is not set in your environment or .env file!")
 
     status = get_hll_backend_status()
-    provider = str(status.get("provider") or "").lower()
     missing: list[str] = []
 
-    if provider == "bifrost":
-        if not status.get("client_id_present"):
-            missing.append(str(status.get("client_id_env") or "BIFROST_CLIENT_ID"))
-        if not status.get("client_secret_present"):
-            missing.append(str(status.get("client_secret_env") or "BIFROST_CLIENT_SECRET"))
-        if not status.get("server_id"):
-            missing.append(str(status.get("server_id_env") or "BIFROST_SERVER_ID"))
-    elif provider == "crcon":
-        if not status.get("panel_url"):
-            missing.append("CRCON_PANEL_URL")
-        if not status.get("api_key_present"):
-            missing.append(str(status.get("api_key_env") or "CRCON_API_KEY"))
-    else:
-        missing.append(f"supported HLL backend provider (got {provider or 'empty'})")
+    if not status.get("panel_url"):
+        missing.append("CRCON_PANEL_URL")
+    if not status.get("api_key_present"):
+        missing.append("CRCON_API_KEY")
 
     if missing:
         logging.warning(

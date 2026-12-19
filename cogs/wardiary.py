@@ -18,6 +18,7 @@ from discord.ext import commands, tasks
 from state_io import atomic_json_dump
 
 from config.common import CLAN_NAMES_PATH, SCOREBOARD_FONT_PATH
+from config.hll_API_config import retired_stats_host
 from data_paths import data_path
 
 
@@ -75,9 +76,6 @@ CRCON_USER_AGENT: str = (
 LEGACY_STATS_BASE_URLS: dict[str, str] = {
 	"7drhistostats.hllfrontline.com": "https://7drstats.hllfrontline.com",
 	"7dr-stats.hlladmin.com": "https://7drstats.hllfrontline.com",
-	"rmcevents-stats.hlladmin.com": (
-		"https://frostbite.bifrostgaming.com/hll/leaderboards/servers/39384557d39d/crcon"
-	),
 }
 
 WAR_DIARY_MAP_IMAGE_FILES: dict[str, str] = {
@@ -196,6 +194,8 @@ def _canonical_stats_link(text: str) -> Optional[str]:
 		raise ValueError("Stats link must start with http:// or https://")
 
 	hostname = parsed.hostname.casefold()
+	if retired_stats_host(hostname):
+		raise ValueError("Use the completed match link from the current CRCON scoreboard")
 	legacy_base_url = LEGACY_STATS_BASE_URLS.get(hostname)
 	if legacy_base_url:
 		legacy_base = urlparse(legacy_base_url)
@@ -204,29 +204,8 @@ def _canonical_stats_link(text: str) -> Optional[str]:
 			netloc=legacy_base.netloc,
 			path=f"{legacy_base.path.rstrip('/')}/{parsed.path.lstrip('/')}",
 		)
-		hostname = parsed.hostname.casefold()
 
-	netloc = parsed.netloc
-	path = parsed.path or ""
-	if hostname == "frostbite.bifrostgaming.com" or hostname.endswith(".bifrostgaming.com"):
-		direct_match = re.fullmatch(
-			r"(?i)(/hll/[a-z0-9_-]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:/crcon)?/?",
-			path,
-		)
-		if direct_match:
-			path = f"{direct_match.group(1)}/crcon"
-
-		server_match = re.match(
-			r"(?i)^(/hll/leaderboards/servers/[^/]+)(/.*)?$",
-			path,
-		)
-		if server_match:
-			server_path = server_match.group(1)
-			remainder = server_match.group(2) or ""
-			if not re.match(r"(?i)^/crcon(?:/|$)", remainder):
-				path = f"{server_path}/crcon{remainder}"
-
-	return urlunparse((parsed.scheme, netloc, path, parsed.params, parsed.query, parsed.fragment))
+	return parsed.geturl()
 
 
 def _normalize_stats_link(text: str) -> Optional[str]:
@@ -241,17 +220,6 @@ def _display_stats_link(text: str) -> Optional[str]:
 		return (text or "").strip() or None
 	if canonical is None:
 		return None
-	parsed = urlparse(canonical)
-	hostname = parsed.hostname.casefold() if parsed.hostname else ""
-	if hostname == "frostbite.bifrostgaming.com" or hostname.endswith(".bifrostgaming.com"):
-		server_match = re.match(
-			r"(?i)^(/hll/leaderboards/servers/[^/]+/crcon)(?:/.*)?$",
-			parsed.path or "",
-		)
-		if server_match:
-			return urlunparse(
-				(parsed.scheme, parsed.netloc, server_match.group(1), "", "", "")
-			)
 	return canonical
 
 
@@ -1010,13 +978,6 @@ class WarDiaryCog(commands.Cog):
 			return None
 
 		path = parsed.path or ""
-		bifrost_match = re.fullmatch(
-			r"(?i)/hll/[a-z0-9_-]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/crcon/?",
-			path,
-		)
-		if bifrost_match:
-			return urlunparse((parsed.scheme, parsed.netloc, path.rstrip("/"), "", parsed.query, ""))
-
 		api_match = re.search(r"(?i)(.*?)/api/get_map_scoreboard/?$", path)
 		if api_match:
 			map_ids = parse_qs(parsed.query).get("map_id", [])

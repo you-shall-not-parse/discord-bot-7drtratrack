@@ -3,11 +3,10 @@ import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-import hll_API_backend as backend_module
 
 from cogs import broadcast_killfeed as module
 from cogs.broadcast_killfeed import BroadcastKillfeed, RollingFeed, format_kill
-from hll_API_backend import BifrostBackendClient, HLLBackendError
+from hll_API_backend import CRCONBackendClient, HLLBackendError
 
 
 def kill(stamp=1000, killer="SoldierOne", **extra):
@@ -97,8 +96,8 @@ def test_welcome_and_award_retry_without_consuming_kills(monkeypatch, tmp_path):
     clock = [1001.0]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down", retry_after=1)),
-                  send_mapvote_message_to_all=AsyncMock(return_value={"playersNotified": 1}))
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down", retry_after=1)),
+                  send_mapvote_message_to_all=AsyncMock(return_value={"result": True}))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -128,33 +127,33 @@ def test_welcome_and_award_retry_without_consuming_kills(monkeypatch, tmp_path):
 def test_award_command_persists_per_server_and_can_disable(monkeypatch, tmp_path):
     path = tmp_path / "settings.json"
     monkeypatch.setattr(module, "STATE_FILE", str(path))
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]), send_server_broadcast=AsyncMock())
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]), send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
         interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
         cog = BroadcastKillfeed(Mock())
-        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", 50)
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "server_2", 50)
         award = {"kills": 50}
-        assert BroadcastKillfeed(Mock()).awards == {"hllv": award}
-        assert cog.feeds["hllv"].award == award
-        assert "First to 50 enemy kills" in cog._status_text("hllv")
-        assert "Awards: disabled" in cog._status_text("server_2")
-        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv", awards=False)
+        assert BroadcastKillfeed(Mock()).awards == {"server_2": award}
+        assert cog.feeds["server_2"].award == award
+        assert "First to 50 enemy kills" in cog._status_text("server_2")
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "server_2", awards=False)
         assert not BroadcastKillfeed(Mock()).awards
-        assert cog.feeds["hllv"].award is None
+        assert cog.feeds["server_2"].award is None
+        assert "Awards: disabled" in cog._status_text("server_2")
     asyncio.run(run())
 
 
 def test_legacy_award_message_is_ignored_when_loading(monkeypatch, tmp_path):
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"hllv": True, "awards": {
-        "hllv": {"kills": 50, "message": "Old prize text"}
+    path.write_text(json.dumps({"server_2": True, "awards": {
+        "server_2": {"kills": 50, "message": "Old prize text"}
     }}))
     monkeypatch.setattr(module, "STATE_FILE", str(path))
     cog = BroadcastKillfeed(Mock())
-    assert cog.awards == {"hllv": {"kills": 50}}
-    assert "Old prize text" not in cog._status_text("hllv")
+    assert cog.awards == {"server_2": {"kills": 50}}
+    assert "Old prize text" not in cog._status_text("server_2")
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -234,54 +233,23 @@ def test_banner_length_is_bounded():
 
 
 def backend():
-    return BifrostBackendClient({"bifrost": {"server_id": "test-server"}})
+    return CRCONBackendClient({"crcon": {"panel_url": "https://panel.example"}})
 
 
-def test_broadcast_mutation_clear_and_errors():
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildSendBroadcast": {"success": True}})
-        await client.send_server_broadcast("  test  ")
-        query, variables = client._graphql.call_args.args
-        assert "guildSendBroadcast(input: $input)" in query
-        assert variables == {"input": {"serverId": "test-server", "message": "test"}}
-        await client.send_server_broadcast("")
-        assert client._graphql.call_args.args[1]["input"]["message"] == ""
-        with pytest.raises(HLLBackendError):
-            await client.send_server_broadcast("x" * 501)
-        client._graphql.return_value = {"guildSendBroadcast": {"success": False, "error": "denied"}}
-        with pytest.raises(HLLBackendError, match="denied"):
-            await client.send_server_broadcast("test")
-    asyncio.run(run())
-
-
-def test_concurrent_log_consumers_share_empty_cache():
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildGetLogs": {"success": True, "logs": []}})
-        assert await asyncio.gather(client.get_mapvote_logs(), client.get_mapvote_logs()) == [[], []]
-        assert client._graphql.await_count == 1
-        client._logs_fetched_at -= 16
-        await client.get_mapvote_logs()
-        assert client._graphql.await_count == 2
-    asyncio.run(run())
-
-
-def test_failed_logs_do_not_prime_feed_or_cache():
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildGetLogs": {"success": False, "error": "down"}})
-        with pytest.raises(HLLBackendError, match="down"):
-            await client.get_mapvote_logs()
-        assert client._logs_fetched_at is None
-    asyncio.run(run())
+def test_broadcast_clear_and_errors():
+    client = backend()
+    client._request = AsyncMock(side_effect=[(200, {"result": True}), (403, {})])
+    asyncio.run(client.send_server_broadcast(""))
+    client._request.assert_awaited_once_with("POST", "set_broadcast", {"message": ""})
+    with pytest.raises(HLLBackendError):
+        asyncio.run(client.send_server_broadcast("test"))
 
 
 def test_tick_updates_only_changes_then_clears(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     clock = [1000]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]),
                   send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -307,7 +275,7 @@ def test_tick_updates_only_changes_then_clears(monkeypatch, tmp_path):
 def test_command_persists_and_off_clears(monkeypatch, tmp_path):
     path = tmp_path / "settings.json"
     monkeypatch.setattr(module, "STATE_FILE", str(path))
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[kill()]),
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[kill()]),
                   send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -315,11 +283,11 @@ def test_command_persists_and_off_clears(monkeypatch, tmp_path):
         interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
         cog = BroadcastKillfeed(Mock())
         assert not cog.enabled
-        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "hllv")
-        assert json.loads(path.read_text()) == {"server_2": False, "hllv": True}
-        assert cog.feeds["hllv"].render(1000) == ""
-        assert BroadcastKillfeed(Mock()).enabled == {"hllv"}
-        await BroadcastKillfeed.killfeed.callback(cog, interaction, "off", "hllv")
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "on", "server_2")
+        assert json.loads(path.read_text()) == {"server_2": True, "hllv": False}
+        assert cog.feeds["server_2"].render(1000) == ""
+        assert BroadcastKillfeed(Mock()).enabled == {"server_2"}
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "off", "server_2")
         client.send_server_broadcast.assert_awaited_once_with("")
         assert not BroadcastKillfeed(Mock()).enabled
     asyncio.run(run())
@@ -329,23 +297,23 @@ def test_test_banner_does_not_enable_feed_and_survives_next_poll(monkeypatch, tm
     path = tmp_path / "settings.json"
     monkeypatch.setattr(module, "STATE_FILE", str(path))
     monkeypatch.setattr(module.time, "time", lambda: 1000)
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]),
                   send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
         interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
         cog = BroadcastKillfeed(Mock())
-        await BroadcastKillfeed.killfeed.callback(cog, interaction, "test", "hllv")
+        await BroadcastKillfeed.killfeed.callback(cog, interaction, "test", "server_2")
         assert not cog.enabled
         assert not path.exists()
         message = client.send_server_broadcast.call_args.args[0]
         assert "KILL FEED TEST" in message and "[TK]" in message
         client.get_killfeed_logs.assert_not_awaited()
-        cog.enabled.add("hllv")
-        await cog._tick("hllv")
+        cog.enabled.add("server_2")
+        await cog._tick("server_2")
         client.send_server_broadcast.assert_awaited_once()
-        assert cog.feeds["hllv"].render(1046) == ""
+        assert cog.feeds["server_2"].render(1046) == ""
     asyncio.run(run())
 
 
@@ -370,7 +338,7 @@ def test_status_reports_poll_and_broadcast_errors(monkeypatch, tmp_path):
 
 def test_rejected_test_broadcast_is_reported(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("denied")))
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("denied")))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -395,65 +363,12 @@ def test_raw_chat_cannot_be_mistaken_for_kill():
     assert format_kill({"data": {"message": message}}) is None
 
 
-def test_raw_logs_are_normalised_and_cached():
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildGetRawLogs": {"success": True, "logs": [
-            {"timestamp": "2026-08-03T16:00:00Z", "message": "KILL: A(Allies/123) -> B(Axis/456) with RIFLE"},
-        ]}})
-        first, second = await asyncio.gather(client.get_killfeed_logs(), client.get_killfeed_logs())
-        assert first == second
-        assert first[0]["timestamp_ms"] == 1785772800000
-        assert format_kill(first[0]) == "A [RIFLE] B"
-        assert client._graphql.await_count == 1
-        query, variables = client._graphql.call_args.args
-        assert "guildGetRawLogs(serverId: $serverId)" in query
-        assert variables == {"serverId": "test-server"}
-        client._raw_logs_fetched_at -= 16
-        await client.get_killfeed_logs()
-        assert client._graphql.await_count == 2
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("payload", [
-    {"success": False, "error": "unavailable"},
-    {"success": True, "logs": None},
-])
-def test_invalid_raw_logs_raise_without_caching(payload):
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildGetRawLogs": payload})
-        with pytest.raises(HLLBackendError):
-            await client.get_killfeed_logs()
-        assert client._raw_logs_fetched_at is None
-    asyncio.run(run())
-
-
-def test_raw_kill_reaches_broadcast_end_to_end(monkeypatch, tmp_path):
-    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
-    monkeypatch.setattr(module.time, "time", lambda: 1785772800)
+@pytest.mark.parametrize("payload", [None, {}, {"logs": "bad"}])
+def test_invalid_logs_raise(payload):
     client = backend()
-    logs = []
-
-    async def graphql(query, variables):
-        if "guildGetRawLogs" in query:
-            return {"guildGetRawLogs": {"success": True, "logs": list(logs)}}
-        return {"guildSendBroadcast": {"success": True}}
-
-    client._graphql = AsyncMock(side_effect=graphql)
-    monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
-
-    async def run():
-        cog = BroadcastKillfeed(Mock())
-        cog.enabled.add("server_2")
-        await cog._tick("server_2")
-        logs.append({"timestamp": "2026-08-03T16:00:00Z", "message": "TEAM KILL: A(Allies/123) -> B(Allies/456) with RIFLE"})
-        client._raw_logs_fetched_at -= 16
-        await cog._tick("server_2")
-        assert client._graphql.call_args.args[1]["input"]["message"] == "[TK] A [RIFLE] B"
-        assert cog.diagnostics["server_2"]["recognised_kills"] == 1
-        assert cog.diagnostics["server_2"]["recent_kills"] == 1
-    asyncio.run(run())
+    client._request = AsyncMock(return_value=(200, {"result": payload}))
+    with pytest.raises(HLLBackendError):
+        asyncio.run(client.get_killfeed_logs())
 
 
 def test_delayed_kill_displays_for_full_window_after_arrival():
@@ -466,33 +381,11 @@ def test_delayed_kill_displays_for_full_window_after_arrival():
     assert feed.render(1046) == ""
 
 
-def test_raw_poll_fetches_again_15_seconds_after_request_start(monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-
-    async def run():
-        client = backend()
-
-        async def graphql(query, variables):
-            clock[0] += 2  # Simulate a two-second round trip.
-            return {"guildGetRawLogs": {"success": True, "logs": []}}
-
-        client._graphql = AsyncMock(side_effect=graphql)
-        await client.get_killfeed_logs()
-        clock[0] = 1014.9
-        await client.get_killfeed_logs()
-        assert client._graphql.await_count == 1
-        clock[0] = 1015
-        await client.get_killfeed_logs()
-        assert client._graphql.await_count == 2
-    asyncio.run(run())
-
-
 def test_twelve_kills_all_reach_banner_without_extra_log_polls(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     clock = [1000]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]),
                   send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -524,7 +417,7 @@ def test_failed_page_send_preserves_queue_for_retry(monkeypatch, tmp_path):
     monkeypatch.setattr(module.time, "time", lambda: 1000)
     clock = [1000]
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down")))
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock(side_effect=HLLBackendError("down")))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -571,7 +464,7 @@ def test_identical_looking_pages_are_sent_as_distinct_batches(monkeypatch, tmp_p
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     clock = [1010]
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock())
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock())
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -598,7 +491,7 @@ def test_slow_send_does_not_use_up_page_display_time(monkeypatch, tmp_path):
     async def send(message):
         clock[0] += 20
 
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(side_effect=send))
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock(side_effect=send))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -616,26 +509,13 @@ def test_slow_send_does_not_use_up_page_display_time(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
-def test_raw_text_rate_limit_carries_one_second_retry():
-    async def run():
-        client = backend()
-        client._graphql = AsyncMock(return_value={"guildGetRawLogs": {
-            "success": False,
-            "error": "Rate limited. Please wait 1 seconds before requesting raw logs again.",
-        }})
-        with pytest.raises(HLLBackendError) as failure:
-            await client.get_killfeed_logs()
-        assert failure.value.retry_after == 1
-    asyncio.run(run())
-
-
 def test_log_rate_limit_retries_promptly_without_stopping_pages(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     clock = [1000.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
     message = "Rate limited. Please wait 1 seconds before requesting raw logs again."
-    client = Mock(provider="bifrost", send_server_broadcast=AsyncMock(),
+    client = Mock(provider="crcon", send_server_broadcast=AsyncMock(),
                   get_killfeed_logs=AsyncMock(side_effect=[HLLBackendError(message, retry_after=1), []]))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -669,7 +549,7 @@ def test_log_rate_limit_retries_promptly_without_stopping_pages(monkeypatch, tmp
 
 def test_broadcast_cooldown_does_not_stop_log_polling(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]),
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]),
                   send_server_broadcast=AsyncMock(side_effect=HLLBackendError("limited", retry_after=30)))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
@@ -685,30 +565,6 @@ def test_broadcast_cooldown_does_not_stop_log_polling(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("operation,retry", [("oauth", 1800), ("graphql", 120)])
-def test_long_api_cooldowns_are_returned_without_sleeping(monkeypatch, operation, retry):
-    client = backend()
-    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
-    payload = {"errors": [{"message": "Rate limited", "extensions": {"retryAfter": retry}}]}
-    response = Mock(status_code=429)
-    monkeypatch.setattr(backend_module.requests, "post", Mock(return_value=response))
-    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: payload)
-    sleep = AsyncMock()
-    monkeypatch.setattr(backend_module.asyncio, "sleep", sleep)
-
-    async def run():
-        if operation == "graphql":
-            client._get_access_token = AsyncMock(return_value="test-token")
-        with pytest.raises(HLLBackendError) as failure:
-            if operation == "oauth":
-                await client._get_access_token()
-            else:
-                await client._graphql("query { test }", {})
-        assert failure.value.retry_after == retry
-        sleep.assert_not_awaited()
-    asyncio.run(run())
-
-
 def test_hung_request_times_out_releases_lock_and_keeps_queue(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(module, "WORKER_TIMEOUT_SECONDS", 0.02)
@@ -717,7 +573,7 @@ def test_hung_request_times_out_releases_lock_and_keeps_queue(monkeypatch, tmp_p
         async def stalled():
             await asyncio.Event().wait()
 
-        client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(side_effect=stalled),
+        client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(side_effect=stalled),
                       send_server_broadcast=AsyncMock())
         monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
         cog = BroadcastKillfeed(Mock())
@@ -737,29 +593,6 @@ def test_hung_request_times_out_releases_lock_and_keeps_queue(monkeypatch, tmp_p
         await cog._bounded_tick("server_2")
         assert feed.shown == 1
         assert cog.diagnostics["server_2"]["log_error"] is None
-    asyncio.run(run())
-
-
-def test_stalled_hllv_worker_does_not_block_public(monkeypatch, tmp_path):
-    monkeypatch.setattr(module, "STATE_FILE", str(tmp_path / "settings.json"))
-
-    async def run():
-        async def stalled():
-            await asyncio.Event().wait()
-
-        public = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]), send_server_broadcast=AsyncMock())
-        hllv = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(side_effect=stalled), send_server_broadcast=AsyncMock())
-        monkeypatch.setattr(module, "get_hll_backend_client", lambda server: public if server == "server_2" else hllv)
-        cog = BroadcastKillfeed(Mock())
-        cog.enabled.update(("server_2", "hllv"))
-        cog._launch_worker("hllv")
-        cog._launch_worker("server_2")
-        await asyncio.wait_for(cog._workers["server_2", False], timeout=0.5)
-        assert cog.diagnostics["server_2"]["last_poll"]
-        assert not cog._workers["hllv", False].done()
-        assert "running" not in cog._status_text("server_2")  # Schedulers were not started in this test.
-        await cog.cog_unload()
-        assert not cog._workers
     asyncio.run(run())
 
 
@@ -800,75 +633,10 @@ def test_watchdog_restarts_stopped_scheduler_without_resetting_feed(monkeypatch,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("status,payload", [
-    (401, {"message": "Unauthorized"}),
-    (200, {"errors": [{"message": "No access token provided. This endpoint requires a Guild OAuth2 access token."}]}),
-    (200, {"data": {"guildGetRawLogs": {"success": False, "error": "No access token provided."}}}),
-    (200, {"errors": [{"message": "Authentication required", "extensions": {"code": "UNAUTHENTICATED"}}]}),
-])
-def test_auth_rejection_refreshes_once_and_sends_new_bearer_header(monkeypatch, caplog, status, payload):
+@pytest.mark.parametrize("status", [401, 403, 429, 503])
+def test_failed_broadcast_is_not_replayed(status):
     client = backend()
-    client.max_rate_limit_retries = 1
-    client._access_token = "old-test-token"
-    client._access_token_expires_at = module.time.time() + 3600
-    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
-    success = {"data": {"guildGetRawLogs": {"success": True, "logs": []}}}
-    post = Mock(side_effect=[
-        Mock(status_code=status, payload=payload),
-        Mock(status_code=200, payload={"access_token": "fresh-test-token", "expires_in": 3600}),
-        Mock(status_code=200, payload=success),
-    ])
-    monkeypatch.setattr(backend_module.requests, "post", post)
-    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
-
-    async def run():
-        assert await client._graphql("query { guildGetRawLogs }", {}) == success["data"]
-        calls = post.call_args_list
-        assert len(calls) == 3
-        assert calls[0].kwargs["headers"]["Authorization"] == "Bearer old-test-token"
-        assert calls[1].args[0] == client.oauth_url
-        assert calls[2].kwargs["headers"]["Authorization"] == "Bearer fresh-test-token"
-        assert "old-test-token" not in caplog.text
-        assert "fresh-test-token" not in caplog.text
-        assert "test-secret" not in caplog.text
-    asyncio.run(run())
-
-
-def test_replacement_token_rejection_stops_without_refresh_loop(monkeypatch):
-    client = backend()
-    client._access_token = "old-test-token"
-    client._access_token_expires_at = module.time.time() + 3600
-    monkeypatch.setattr(client, "_client_credentials", lambda: ("test-id", "test-secret"))
-    rejected = {"errors": [{"message": "No access token provided."}]}
-    post = Mock(side_effect=[
-        Mock(status_code=200, payload=rejected),
-        Mock(status_code=200, payload={"access_token": "fresh-test-token", "expires_in": 3600}),
-        Mock(status_code=200, payload=rejected),
-    ])
-    monkeypatch.setattr(backend_module.requests, "post", post)
-    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
-
-    async def run():
-        with pytest.raises(HLLBackendError, match="authentication rejected the replacement token"):
-            await client._graphql("query { guildGetRawLogs }", {})
-        assert post.call_count == 3
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("status,payload", [
-    (403, {"message": "You do not own this server"}),
-    (200, {"data": {"guildSendBroadcast": {"success": True}}, "errors": [{"message": "No access token provided."}]}),
-])
-def test_permission_errors_and_partial_success_are_not_replayed(monkeypatch, status, payload):
-    client = backend()
-    client._get_access_token = AsyncMock(return_value="test-token")
-    post = Mock(return_value=Mock(status_code=status, payload=payload))
-    monkeypatch.setattr(backend_module.requests, "post", post)
-    monkeypatch.setattr(backend_module, "_parse_response_payload", lambda response: response.payload)
-
-    async def run():
-        with pytest.raises(HLLBackendError):
-            await client._graphql("mutation { guildSendBroadcast }", {})
-        assert post.call_count == 1
-        assert client._get_access_token.await_count == 1
-    asyncio.run(run())
+    client._request = AsyncMock(return_value=(status, {"error": "denied"}))
+    with pytest.raises(HLLBackendError):
+        asyncio.run(client.send_server_broadcast("test"))
+    client._request.assert_awaited_once()

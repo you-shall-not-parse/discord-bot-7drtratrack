@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 
 from config import MAIN_GUILD_ID
 from data_paths import data_path
-from config.hll_API_config import configured_servers, get_hll_backend_provider
+from config.hll_API_config import configured_servers
 from hll_API_backend import HLLBackendError, get_hll_backend_client
 from state_io import atomic_json_dump
 from cogs.killfeed_challenges import (
@@ -32,7 +32,7 @@ STATE_FILE = data_path("broadcast_killfeed.json")
 SERVER_LABELS = {"server_2": "Public", "hllv": "HLLV"}
 ACTIVE_SERVERS = configured_servers(SERVER_LABELS)
 ADMIN_ROLE_ID = 1279832920479109160
-POLL_SECONDS = 16  # One-second margin above Bifrost's 15-second minimum.
+POLL_SECONDS = 16
 DISPLAY_SECONDS = 45
 PAGE_SECONDS = 10
 MAX_EVENT_AGE_SECONDS = 120
@@ -464,17 +464,12 @@ class BroadcastKillfeed(commands.Cog):
             feed.rules_pending.clear()
         if not feed.rules_pending or time.monotonic() < self.rules_next_at.get(server, 0):
             return
-        # At most ten calls/minute, leaving headroom below Bifrost's 12/minute limit.
         self.rules_next_at[server] = time.monotonic() + 6
         try:
             result = await backend.send_mapvote_message_to_all(feed.rules_pending[0])
             # CRCON MessageAllPlayers acknowledges the command with a boolean.
-            if result.get("_provider") == "crcon":
-                if result.get("result") is not True:
-                    raise HLLBackendError("CRCON did not acknowledge the rules message")
-            elif result.get("playersNotified", 0) <= 0:
-                self.diagnostics.setdefault(server, {})["rules_error"] = "Rules message reached no players; retry scheduled"
-                return
+            if result.get("result") is not True:
+                raise HLLBackendError("CRCON did not acknowledge the rules message")
             feed.rules_pending.popleft()
             self.diagnostics.setdefault(server, {}).update(rules_error=None, last_rules_message=time.time())
         except HLLBackendError as exc:
@@ -557,7 +552,7 @@ class BroadcastKillfeed(commands.Cog):
         diagnostic = self.diagnostics.get(server, {})
         feed = self.feeds.get(server)
         text = f"{SERVER_LABELS[server]} broadcast kill feed: **{status}**."
-        text += f"\nLog source: {get_hll_backend_provider().upper()} server logs."
+        text += f"\nLog source: CRCON server logs."
         award = self.awards.get(server)
         if award:
             text += "\nChallenges (one VIP prize per player per match):"
@@ -631,7 +626,7 @@ class BroadcastKillfeed(commands.Cog):
         vip_months: app_commands.Range[int, 1, 12] | None = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        if server not in SERVER_LABELS or action not in {"on", "off", "status", "test", "rules_test"}:
+        if server not in ACTIVE_SERVERS or action not in {"on", "off", "status", "test", "rules_test"}:
             await interaction.followup.send("Choose a listed server and action.", ephemeral=True)
             return
         configuring = any(value is not None for value in (award_kills, awards, challenge, vip_months))

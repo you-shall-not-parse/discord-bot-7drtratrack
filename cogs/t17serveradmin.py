@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from typing import Any
 
@@ -25,12 +24,9 @@ ADMIN_ROLE_IDS = {
 }
 ADMIN_CAM_ROLE = "Spectator"
 STATE_FILE = data_path("t17_admin_cam_grants.json")
-HLLV_PLATFORM_MAP_FILE = data_path("hllv_platform_ids.json")
 REMOVAL_RETRY_SECONDS = 300
-HLLV_SERVER_NAME = "hllv"
 ADMIN_CAM_SERVER_CHOICES = [
     app_commands.Choice(name="Public", value="server_2"),
-    app_commands.Choice(name="HLLV server", value="hllv"),
 ]
 
 
@@ -76,76 +72,6 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
     def _save_state(self, state: dict[str, Any]) -> None:
         atomic_json_dump(STATE_FILE, state, sort_keys=True)
 
-    def _load_hllv_platform_map(self) -> dict[str, Any]:
-        try:
-            with open(HLLV_PLATFORM_MAP_FILE, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-        except (FileNotFoundError, json.JSONDecodeError):
-            return {"members": {}, "names": {}}
-        if not isinstance(payload, dict):
-            return {"members": {}, "names": {}}
-        if not isinstance(payload.get("members"), dict):
-            payload["members"] = {}
-        if not isinstance(payload.get("names"), dict):
-            payload["names"] = {}
-        return payload
-
-    def _save_hllv_platform_map(self, mapping: dict[str, Any]) -> None:
-        mapping["updated_at"] = time.time()
-        atomic_json_dump(HLLV_PLATFORM_MAP_FILE, mapping, sort_keys=True)
-
-    async def _resolve_hllv_platform_id(
-        self,
-        member: discord.Member,
-    ) -> tuple[str | None, str, list[str]]:
-        queries = self.lookup.build_lookup_queries(member)
-        mapping = self._load_hllv_platform_map()
-        member_key = self._grant_key(member.guild.id, member.id, HLLV_SERVER_NAME)
-        existing = mapping["members"].get(member_key)
-        if isinstance(existing, dict) and existing.get("platform_id"):
-            return str(existing["platform_id"]), "hllv_member_cache", queries
-
-        for query in queries:
-            cached = mapping["names"].get(query.casefold())
-            if isinstance(cached, dict) and cached.get("platform_id"):
-                platform_id = str(cached["platform_id"])
-                mapping["members"][member_key] = {
-                    "guild_id": member.guild.id,
-                    "user_id": member.id,
-                    "display_name": member.display_name,
-                    "platform_id": platform_id,
-                    "source": "hllv_name_cache",
-                    "updated_at": time.time(),
-                }
-                self._save_hllv_platform_map(mapping)
-                return platform_id, "hllv_name_cache", queries
-
-        backend = get_hll_backend_client(HLLV_SERVER_NAME)
-        for query in queries:
-            platform_id = await backend.resolve_live_player_id_by_name(query)
-            if not platform_id:
-                continue
-            now = time.time()
-            mapping["members"][member_key] = {
-                "guild_id": member.guild.id,
-                "user_id": member.id,
-                "display_name": member.display_name,
-                "username": member.name,
-                "platform_id": platform_id,
-                "source": "bifrost_hllv_live",
-                "lookup_queries": queries,
-                "updated_at": now,
-            }
-            for candidate in queries:
-                mapping["names"][candidate.casefold()] = {
-                    "platform_id": platform_id,
-                    "updated_at": now,
-                }
-            self._save_hllv_platform_map(mapping)
-            return platform_id, "bifrost_hllv_live", queries
-
-        return None, "hllv_live_unresolved", queries
-
     def _upsert_grant(self, grant: dict[str, Any]) -> None:
         state = self._load_state()
         state.setdefault("grants", {})[
@@ -183,9 +109,8 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
         for grant_key, grant in state.get("grants", {}).items():
             if not isinstance(grant, dict):
                 continue
-            # Events grants belong to a retired server. Avoid retrying them
-            # or revoking an unrelated Public grant.
-            if str(grant.get("server_name") or "main") in {"main", "events"}:
+            # Never revoke an unrelated Public grant for a retired server.
+            if not configured_servers({grant.get("server_name"): "Public"}):
                 self._remove_grant_record(grant_key)
                 continue
             self._schedule_removal(grant_key)
@@ -253,10 +178,8 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
         server_name: str,
     ) -> tuple[str | None, str, list[str], str]:
         """Resolve the correct game identity for an admin-cam target server."""
-        if server_name == HLLV_SERVER_NAME:
-            player_id, source, queries = await self._resolve_hllv_platform_id(member)
-            return player_id, source, queries, "HLLV EOS ID"
-
+        if not configured_servers({server_name: server_name}):
+            raise HLLBackendError("This server is no longer configured in CRCON.")
         player_id, source, queries = await self.lookup.resolve_member_for_role(
             member,
             role_name="t17serveradmin",
@@ -316,33 +239,13 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
         embed.add_field(name="Provider", value=str(status.get("provider") or "unknown"), inline=False)
         embed.add_field(name="Server Alias", value=str(status.get("server_name") or "unknown"), inline=False)
 
-        provider = str(status.get("provider") or "").lower()
-        if provider == "crcon":
-            embed.add_field(name="Panel URL", value=str(status.get("panel_url") or "not configured"), inline=False)
-            embed.add_field(name="API Key Env", value=str(status.get("api_key_env") or "CRCON_API_KEY"), inline=True)
-            embed.add_field(
-                name="API Key Present",
-                value="yes" if status.get("api_key_present") else "no",
-                inline=True,
-            )
-        elif provider == "bifrost":
-            embed.add_field(name="OAuth URL", value=str(status.get("oauth_url") or "not configured"), inline=False)
-            embed.add_field(name="GraphQL URL", value=str(status.get("graphql_url") or "not configured"), inline=False)
-            embed.add_field(name="Server ID", value=str(status.get("server_id") or "not configured"), inline=False)
-            embed.add_field(name="Game Type", value=str(status.get("game_type") or "HLL"), inline=True)
-            embed.add_field(
-                name="Client ID Present",
-                value="yes" if status.get("client_id_present") else "no",
-                inline=True,
-            )
-            embed.add_field(
-                name="Client Secret Present",
-                value="yes" if status.get("client_secret_present") else "no",
-                inline=True,
-            )
-
-        if status.get("error"):
-            embed.add_field(name="Error", value=str(status["error"]), inline=False)
+        embed.add_field(name="Panel URL", value=str(status.get("panel_url") or "not configured"), inline=False)
+        embed.add_field(name="API Key Env", value=str(status.get("api_key_env") or "CRCON_API_KEY"), inline=True)
+        embed.add_field(
+            name="API Key Present",
+            value="yes" if status.get("api_key_present") else "no",
+            inline=True,
+        )
 
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -390,17 +293,10 @@ class T17ServerAdmin(commands.Cog, name="[API] T17ServerAdmin"):
             return
 
         if not player_id:
-            if selected_server == HLLV_SERVER_NAME:
-                message = (
-                    f"No HLLV EOS ID could be resolved for {member.mention}. "
-                    "For the first lookup, the player must be connected to the HLLV server "
-                    "with an in-game name matching their Discord display name, username, or global name."
-                )
-            else:
-                message = (
-                    f"No T17 ID could be resolved for {member.mention}. "
-                    "Add or correct it in the shared T17 lookup first."
-                )
+            message = (
+                f"No T17 ID could be resolved for {member.mention}. "
+                "Add or correct it in the shared T17 lookup first."
+            )
             await interaction.followup.send(message, ephemeral=True)
             return
 

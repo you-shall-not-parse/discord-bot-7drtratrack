@@ -75,7 +75,7 @@ def challenge_rule(name: str, settings: dict[str, Any]) -> str:
 
 
 def rules_messages(award: dict[str, Any] | None) -> list[str]:
-    """Each moderator message must fit Bifrost's 200-character limit."""
+    """Each moderator message must fit the 200-character message budget."""
     challenges = active_challenges(award)
     if not challenges:
         return []

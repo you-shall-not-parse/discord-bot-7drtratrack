@@ -668,14 +668,12 @@ def test_website_infantry_leaderboard_filters_members_and_backfills_top_three(tm
     ]
 
 
-def test_server_status_normalises_bifrost_data_without_exposing_credentials() -> None:
+def test_server_status_normalises_crcon_data_without_exposing_credentials() -> None:
     payload = FrontlineWeb._normalise_server_status(
         {
-            "data": {"server.name": "7DR Public", "server.map.name": "Foy", "server.map.gamemode": "Warfare"},
-            "team1": {"playerCount": 40},
-            "team2": {"playerCount": 38},
-            "matchTimeRemainingSeconds": 1800,
-            "nextMap": "Carentan",
+            "server_name": "7DR Public", "current_map": {"pretty_name": "Foy Warfare"},
+            "num_allied_players": 40, "num_axis_players": 38,
+            "time_remaining": 1800, "next_map": {"id": "Carentan"}, "token": "private",
         },
         "Fallback",
     )
@@ -690,8 +688,8 @@ def test_server_status_normalises_bifrost_data_without_exposing_credentials() ->
 def test_server_status_fallback_queries_only_public(monkeypatch) -> None:
     service = FrontlineWeb(SimpleNamespace())
     monkeypatch.setattr(service, "_server_status_channel_ids", lambda: ())
-    status = MagicMock(return_value={"server_id": "public-server"})
-    backend = SimpleNamespace(get_mapvote_game_state=AsyncMock(return_value={"team1": {"playerCount": 3}}))
+    status = MagicMock(return_value={"panel_url": "local", "api_key_present": True})
+    backend = SimpleNamespace(get_mapvote_game_state=AsyncMock(return_value={"current_map": {"id": "foy"}, "num_axis_players": 3, "num_allied_players": 0}))
     client = MagicMock(return_value=backend)
     monkeypatch.setattr("config.hll_API_config.get_hll_backend_status", status)
     monkeypatch.setattr("hll_API_backend.get_hll_backend_client", client)
@@ -790,8 +788,8 @@ def test_hllv_webhook_does_not_suppress_public_backend_fallback(monkeypatch) -> 
     service._server_status_channel_ids = lambda: (123,)
     hllv = {"name": "7DR HLLV", "source": "discord_webhook", "server_id": "hllv"}
     service._discord_server_status_payload = AsyncMock(return_value=[hllv])
-    monkeypatch.setattr("config.hll_API_config.get_hll_backend_status", lambda _: {"server_id": "public"})
-    backend = SimpleNamespace(get_mapvote_game_state=AsyncMock(return_value={"team1": {"playerCount": 10}}))
+    monkeypatch.setattr("config.hll_API_config.get_hll_backend_status", lambda _: {"panel_url": "local", "api_key_present": True})
+    backend = SimpleNamespace(get_mapvote_game_state=AsyncMock(return_value={"current_map": {"id": "foy"}, "num_axis_players": 10, "num_allied_players": 0}))
     client = MagicMock(return_value=backend)
     monkeypatch.setattr("hll_API_backend.get_hll_backend_client", client)
 
@@ -808,11 +806,13 @@ def test_public_webhook_avoids_duplicate_api_card(monkeypatch) -> None:
     service._server_status_channel_ids = lambda: (123,)
     public = {"name": "7th Armoured Division [Public]", "source": "discord_webhook"}
     service._discord_server_status_payload = AsyncMock(return_value=[public])
-    client = MagicMock()
+    monkeypatch.setattr("config.hll_API_config.get_hll_backend_status", lambda _: {"panel_url": "local", "api_key_present": True})
+    state = {"current_map": {"id": "foy"}, "num_allied_players": 4, "num_axis_players": 3}
+    client = MagicMock(return_value=SimpleNamespace(get_mapvote_game_state=AsyncMock(return_value=state)))
     monkeypatch.setattr("hll_API_backend.get_hll_backend_client", client)
-
-    assert asyncio.run(service._server_status_payload()) == [public]
-    client.assert_not_called()
+    payload = asyncio.run(service._server_status_payload())
+    assert len(payload) == 1 and payload[0]["players"] == 7
+    client.assert_called_once_with("server_2")
 
 
 def test_live_status_filter_requires_status_fields_not_just_a_webhook_title():

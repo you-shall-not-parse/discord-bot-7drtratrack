@@ -22,7 +22,7 @@ sudo install -m 0644 deploy/7dr-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
-Configure the Discord token and retain the guild's member, presence and message-content intents in the Discord developer portal. Restore existing secrets privately. Frontline requires APPPIN (at least eight characters) and the Turnstile secret for the site's existing key and hostname. Restore the separate staff and officer PINs. For Public, enter the new CRCON API base URL including `/api/` and its API key. Use HTTPS for requests crossing the network. The template selects CRCON. Legacy installations without a provider setting retain Bifrost. Broadcast killfeed and other Bifrost-specific actions still require porting. Install and validate CRCON separately before enabling game administration.
+Configure the Discord token and retain the guild's member, presence and message-content intents in the Discord developer portal. Restore existing secrets privately. Frontline requires APPPIN (at least eight characters) and the Turnstile secret for the site's existing key and hostname. Restore the separate staff and officer PINs. For Public, enter the new CRCON API base URL including `/api/` and its API key. Use HTTPS for requests crossing the network. CRCON is the sole server API. Install and validate CRCON separately before enabling game administration.
 
 ## Move existing state
 

@@ -11,7 +11,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
-from config.hll_API_config import configured_servers, get_hll_backend_provider
+from config.hll_API_config import configured_servers
 from clan_t17_lookup import ClanT17Lookup
 from data_paths import data_path
 from hll_API_backend import HLLBackendError, get_hll_backend_client
@@ -26,11 +26,9 @@ MAP_APPROVER_ROLE_ID = 1279832920479109160
 PUBLIC_BACKEND_NAME = "server_2"
 MAP_SERVER_OPTIONS = {
     PUBLIC_BACKEND_NAME: "Public",
-    "hllv": "HLLV",
 }
 ADMIN_CAM_SERVER_OPTIONS = {
     "server_2": "Public",
-    "hllv": "HLLV",
 }
 T17_ROLE_NAME = "131st Infantry Brigade"
 MAP_CACHE_MAX_AGE = timedelta(hours=4)
@@ -43,9 +41,8 @@ PLAYER_CHECK_INTERVAL_SECONDS = 30
 
 PANEL_STATE_PATH = Path(data_path("event_map_request_panel.json"))
 REQUEST_STATE_PATH = Path(data_path("event_map_requests.json"))
-MAP_CACHE_PATH = Path(data_path("crcon_map_catalogue.json" if get_hll_backend_provider() == "crcon" else "public_map_catalogue.json"))
-HLLV_MAP_CACHE_PATH = Path(data_path("hllv_map_catalogue.json"))
-SECTOR_CACHE_PATH = Path(data_path("crcon_sector_catalogue.json" if get_hll_backend_provider() == "crcon" else "public_sector_catalogue.json"))
+MAP_CACHE_PATH = Path(data_path("crcon_map_catalogue.json"))
+SECTOR_CACHE_PATH = Path(data_path("crcon_sector_catalogue.json"))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -144,7 +141,7 @@ class EventMapPanelView(discord.ui.View):
 class AdminCamServerSelect(discord.ui.Select):
     def __init__(self) -> None:
         super().__init__(
-            placeholder="Choose Public or HLLV…",
+            placeholder="Choose Public…",
             min_values=1,
             max_values=1,
             options=[
@@ -570,7 +567,7 @@ class EventMapRequests(commands.Cog):
                 continue
             # Retire old approvals instead of applying them to a different server.
             if request.get("status") in {"pending", "processing", "waiting_for_players"} and (
-                str(request.get("server_name") or "main") in {"main", "events"}
+                request.get("server_name") not in MAP_SERVER_OPTIONS
             ):
                 request["status"] = "cancelled"
                 request["resolved_at"] = datetime.now(timezone.utc).isoformat()
@@ -678,8 +675,6 @@ class EventMapRequests(commands.Cog):
                 "Public requests can also choose the midpoint (Sector 3); the other sectors are random. "
                 "A specified midpoint requires at least one player on the server before submitting. "
                 "For admin cam, choose the server and how long you need access.\n\n"
-                + ("HLLV admin cam requires a matching Discord and game name on first connection.\n\n"
-                   if "hllv" in configured_servers(ADMIN_CAM_SERVER_OPTIONS) else "")
                 + "Use **Show My T17 ID** to view your stored HLL T17 ID and profile links.\n\n"
                 "Every request requires staff approval. Approved maps change immediately, "
                 "while approved admin cam requests receive temporary Spectator access."
@@ -865,8 +860,6 @@ class EventMapRequests(commands.Cog):
     def _map_cache_path(server_name: str) -> Path:
         if server_name == PUBLIC_BACKEND_NAME:
             return MAP_CACHE_PATH
-        if server_name == "hllv":
-            return HLLV_MAP_CACHE_PATH
         raise KeyError(f"Unknown map request server: {server_name}")
 
     async def _get_channel(
@@ -939,7 +932,6 @@ class EventMapRequests(commands.Cog):
             LOGGER.exception("Could not refresh event map request panel %s", message_id)
 
     async def _midpoint_options(self, map_data: dict[str, str]) -> list[str]:
-        # HLLV retains its existing map-only request flow.
         if map_data.get("server_name", PUBLIC_BACKEND_NAME) != PUBLIC_BACKEND_NAME:
             return []
         async with self._sector_lock:
@@ -991,18 +983,15 @@ class EventMapRequests(commands.Cog):
             if midpoint not in await self._midpoint_options(request):
                 raise HLLBackendError("The selected midpoint is not available for this map variant")
             if not await self._server_has_players(backend, request):
-                return await self._defer_midpoint(request, backend, target)
+                return self._defer_midpoint()
             # This live read returns the exact variant, unlike friendly game-state names.
             current = await backend.get_sector_options()
             request["running_map"] = current["mapRconName"]
-            crcon = getattr(backend, "provider", None) == "crcon"
-            if crcon:
-                request.pop("map_queued_empty", None)
-            waiting_for_load = crcon and bool(request.get("layout_not_before"))
+            request.pop("map_queued_empty", None)
+            waiting_for_load = bool(request.get("layout_not_before"))
             needs_change = current["mapRconName"] != target and not waiting_for_load
-            if needs_change or request.get("map_queued_empty"):
+            if needs_change:
                 await backend.change_map(target)
-                request.pop("map_queued_empty", None)
                 request["layout_not_before"] = time.time() + MAP_FLIP_DELAY_SECONDS
                 atomic_json_dump(REQUEST_STATE_PATH, self._requests, indent=2, ensure_ascii=False)
                 # Always re-read after the map-change wait, even if persistence
@@ -1018,7 +1007,7 @@ class EventMapRequests(commands.Cog):
             # Players can leave while the map is loading. Never send a layout
             # mutation to an empty server, even after a successful map flip.
             if not await self._server_has_players(backend, request):
-                return await self._defer_midpoint(request, backend, target)
+                return self._defer_midpoint()
             # The backend can still report the previous map after 90 seconds.
             # Keep checking automatically without issuing another map flip.
             for _ in range(MAP_LOAD_RECHECKS):
@@ -1026,7 +1015,7 @@ class EventMapRequests(commands.Cog):
                     break
                 await asyncio.sleep(MAP_LOAD_CHECK_INTERVAL_SECONDS)
                 if not await self._server_has_players(backend, request):
-                    return await self._defer_midpoint(request, backend, target)
+                    return self._defer_midpoint()
                 current = await backend.get_sector_options()
             request["running_map"] = current["mapRconName"]
             if current["mapRconName"] != target:
@@ -1046,10 +1035,7 @@ class EventMapRequests(commands.Cog):
     @staticmethod
     def _player_count(state) -> int:
         try:
-            if isinstance(state, dict) and "num_allied_players" in state:
-                counts = [int(state[key]) for key in ("num_allied_players", "num_axis_players")]
-            else:
-                counts = [int(state[team]["playerCount"]) for team in ("team1", "team2")]
+            counts = [int(state[key]) for key in ("num_allied_players", "num_axis_players")]
         except (KeyError, TypeError, ValueError):
             raise HLLBackendError("Could not determine whether the server has players")
         if any(count < 0 for count in counts):
@@ -1070,17 +1056,9 @@ class EventMapRequests(commands.Cog):
         try:
             state = await backend.get_mapvote_game_state()
             snapshot["player_count"] = self._player_count(state)
-            payload = state.get("data") or {}
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except (TypeError, ValueError):
-                    payload = {}
-            if isinstance(payload, dict):
-                for key in ("mapRconName", "currentMap", "current_map", "map", "mapName", "map_name", "server.map.name"):
-                    if isinstance(payload.get(key), str) and payload[key].strip():
-                        snapshot["running_map"] = payload[key].strip()
-                        break
+            current = state.get("current_map")
+            if isinstance(current, dict) and current.get("id"):
+                snapshot["running_map"] = current["id"]
         except HLLBackendError:
             LOGGER.warning("Could not read request server population for %s", server_name, exc_info=True)
         if server_name == PUBLIC_BACKEND_NAME:
@@ -1090,20 +1068,9 @@ class EventMapRequests(commands.Cog):
                 LOGGER.warning("Could not read request server map for %s", server_name, exc_info=True)
         return snapshot
 
-    async def _defer_midpoint(self, request, backend, target) -> dict[str, Any]:
-        if getattr(backend, "provider", None) == "crcon":
-            return {"deferred": True, "message": "Waiting for players. The bot will check the running map before applying Sector 3."}
-        if not request.get("map_queued_empty"):
-            await backend.change_map(target)
-            request["map_queued_empty"] = True
-            request.pop("layout_not_before", None)
-            atomic_json_dump(REQUEST_STATE_PATH, self._requests, indent=2, ensure_ascii=False)
-        return {
-            "deferred": True,
-            "message": "The server is empty and the match timer is paused. Your map is queued as the next map. "
-            "The midpoint change will wait until at least one player joins, then the bot will flip to the requested map, "
-            "wait 90 seconds, and apply your midpoint automatically.",
-        }
+    @staticmethod
+    def _defer_midpoint() -> dict[str, Any]:
+        return {"deferred": True, "message": "Waiting for players. The bot will check the running map before applying Sector 3."}
 
     async def _notify_map_requester(self, request, message: str) -> None:
         channel = await self._get_channel(int(request.get("request_channel_id") or REQUEST_CHANNEL_ID))
@@ -1404,17 +1371,10 @@ class EventMapRequests(commands.Cog):
             )
             return
         if not player_id:
-            if server_name == "hllv":
-                message = (
-                    "I could not resolve your HLLV EOS ID. For the first lookup, you must be "
-                    "connected to the HLLV server with an in-game name matching your Discord "
-                    "display name, username, or global name."
-                )
-            else:
-                message = (
-                    "I could not resolve your T17 ID. Use **Show My T17 ID** to check your stored "
-                    "record, or contact an admin to correct it."
-                )
+            message = (
+                "I could not resolve your T17 ID. Use **Show My T17 ID** to check your stored "
+                "record, or contact an admin to correct it."
+            )
             await interaction.followup.send(message, ephemeral=True)
             return
 
@@ -1652,10 +1612,7 @@ class EventMapRequests(commands.Cog):
         elif str(request.get("request_type") or "map") == "admin_cam":
             action = "approved and temporary admin cam access was granted"
         elif request.get("status") == "waiting_for_players":
-            if request.get("map_queued_empty"):
-                action = "approved; the map is queued and the midpoint will be applied automatically once a player joins"
-            else:
-                action = "approved and waiting for a player to join before applying the midpoint"
+            action = "approved and waiting for a player to join before applying the midpoint"
         elif request.get("midpoint"):
             action = "approved and the selected midpoint was applied"
         else:

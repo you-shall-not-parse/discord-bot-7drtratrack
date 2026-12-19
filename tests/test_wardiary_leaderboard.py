@@ -48,12 +48,11 @@ def test_parser_uses_raw_kills_and_validates_finished_correct_match():
             parse_export(payload, source)
 
 
-def test_links_normalize_crcon_legacy_and_bifrost_match_exports():
+def test_links_normalize_crcon_legacy_and_reject_retired_exports():
     assert source_url("https://stats.example.com/games/10/charts") == source_url("https://stats.example.com/api/get_map_scoreboard?map_id=10")
     assert source_url("https://7dr-stats.hlladmin.com/games/10") == "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id=10"
-    for base in ("https://bifroststats.com/hll/match/543d32e8-5448-5013-9199-da2821df070b", "https://frostbite.bifrostgaming.com/hll/driel_warfare/2b54970e-e27e-5421-9e92-31e3b7e9edbd"):
-        assert source_url(base) == source_url(base + "/crcon") == base + "/crcon"
-    assert source_url("https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc/games/10") == "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc/crcon/api/get_map_scoreboard?map_id=10"
+    with pytest.raises(ValueError):
+        source_url("https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc/games/10")
     for link in ("http://127.0.0.1/games/10", "http://169.254.169.254/games/10", "https://user:pass@stats.example.com/games/10", "https://example.com", "https://bifroststats.com.evil/hll/match/543d32e8-5448-5013-9199-da2821df070b"):
         with pytest.raises(ValueError):
             source_url(link)

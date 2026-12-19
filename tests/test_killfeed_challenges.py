@@ -10,7 +10,7 @@ from cogs.broadcast_killfeed import BroadcastKillfeed, RollingFeed
 from cogs.killfeed_challenges import (
     CHALLENGE_NAMES, DEFAULT_CHALLENGES, active_challenges, rules_messages,
 )
-from hll_API_backend import BifrostBackendClient, HLLBackendError
+from hll_API_backend import CRCONBackendClient, HLLBackendError
 
 
 def event(stamp, killer="Alice", victim="Enemy", weapon="RIFLE", action="KILL", killer_id=None):
@@ -174,8 +174,8 @@ def test_rules_pace_retry_zero_players_and_do_not_repeat_success(monkeypatch, tm
     monkeypatch.setattr(module.time, "time", lambda: clock[0])
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     client = Mock(send_mapvote_message_to_all=AsyncMock(side_effect=[
-        {"playersNotified": 0}, HLLBackendError("limited", retry_after=10),
-        {"playersNotified": 10}, {"playersNotified": 10},
+        HLLBackendError("busy", retry_after=6), HLLBackendError("limited", retry_after=10),
+        {"result": True}, {"result": True},
     ]))
 
     async def run():
@@ -205,7 +205,7 @@ def test_rules_pace_retry_zero_players_and_do_not_repeat_success(monkeypatch, tm
 
 def test_challenge_configuration_persists_and_keeps_legacy_kill_target(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", tmp_path / "settings.json")
-    client = Mock(provider="bifrost", get_killfeed_logs=AsyncMock(return_value=[]))
+    client = Mock(provider="crcon", get_killfeed_logs=AsyncMock(return_value=[]))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -259,8 +259,8 @@ def test_invalid_configuration_is_rejected(monkeypatch, tmp_path, kwargs):
 
 def test_rules_test_sends_real_endpoint_shape_without_granting_vip(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "STATE_FILE", tmp_path / "settings.json")
-    client = BifrostBackendClient({"bifrost": {"server_id": "test-server"}})
-    client._graphql = AsyncMock(return_value={"guildSendMessageToAll": {"success": True, "playersNotified": 1}})
+    client = CRCONBackendClient({"crcon": {"panel_url": "https://panel.example"}})
+    client._request = AsyncMock(return_value=(200, {"result": True}))
     monkeypatch.setattr(module, "get_hll_backend_client", lambda server: client)
 
     async def run():
@@ -268,25 +268,14 @@ def test_rules_test_sends_real_endpoint_shape_without_granting_vip(monkeypatch, 
         cog.awards["server_2"] = {"challenges": DEFAULT_CHALLENGES}
         interaction = Mock(response=Mock(defer=AsyncMock()), followup=Mock(send=AsyncMock()))
         await BroadcastKillfeed.killfeed.callback(cog, interaction, "rules_test")
-        query, variables = client._graphql.call_args.args
-        assert "guildSendMessageToAll(input: $input)" in query
-        assert variables["input"]["serverId"] == "test-server"
-        assert len(variables["input"]["message"]) <= 200
-        assert "\nFirst blood - First Enemy kill\n" in variables["input"]["message"]
+        method, endpoint, payload = client._request.call_args.args
+        assert (method, endpoint) == ("POST", "message_all_players")
+        assert len(payload["message"]) <= 200
+        assert "\nFirst blood - First Enemy kill\n" in payload["message"]
         assert not cog.vip_awards
         assert not cog.enabled
         assert len(cog.feeds["server_2"].rules_pending) == len(rules_messages(cog.awards["server_2"])) - 1
     asyncio.run(run())
-
-
-def test_rules_endpoint_preserves_rate_limit_delay():
-    client = BifrostBackendClient({"bifrost": {"server_id": "test-server"}})
-    client._graphql = AsyncMock(return_value={"guildSendMessageToAll": {
-        "success": False, "error": "Rate limited. Please wait 30 seconds before requesting again."
-    }})
-    with pytest.raises(HLLBackendError) as failure:
-        asyncio.run(client.send_mapvote_message_to_all("Rules"))
-    assert failure.value.retry_after == 30
 
 
 def test_rules_expire_and_are_replaced_by_next_match(monkeypatch, tmp_path):

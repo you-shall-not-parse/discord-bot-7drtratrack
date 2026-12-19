@@ -34,13 +34,11 @@ VOTE_END_OFFSET_SECONDS = 120
 # Embed update speed
 EMBED_UPDATE_INTERVAL = 10
 
-# Bifrost allows guildGetGameState once every 30 seconds per server.
 GAMESTATE_FETCH_INTERVAL = 30
 
 # Match event audit-log checks can run much slower than the embed redraw loop.
 MATCH_LOG_CHECK_INTERVAL = 30
 
-# Bifrost advised spacing set-server-rotation and set-next-map apart.
 ROTATION_TO_NEXT_MAP_DELAY_SECONDS = 60
 
 # How many map options to show
@@ -192,100 +190,6 @@ def _set_last_gamestate_error(message: str | None) -> None:
     MAPVOTE_LAST_GAMESTATE_ERROR = cleaned or None
 
 
-def _coerce_bifrost_gamestate_payload(raw_payload: object) -> dict[str, object]:
-    if isinstance(raw_payload, dict):
-        return raw_payload
-    if isinstance(raw_payload, str):
-        text = raw_payload.strip()
-        if not text:
-            return {}
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _seconds_to_clock(total_seconds: float | int | None) -> str:
-    try:
-        seconds = max(0, int(float(total_seconds or 0)))
-    except (TypeError, ValueError):
-        return "0:00:00"
-
-    hours, remainder = divmod(seconds, 3600)
-    minutes, secs = divmod(remainder, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}"
-
-
-def _normalize_raw_time_remaining(raw_value: object, fallback_seconds: float | int | None = None) -> str:
-    text = str(raw_value or "").strip()
-    if text:
-        try:
-            return _seconds_to_clock(int(float(text)))
-        except (TypeError, ValueError):
-            return text
-    return _seconds_to_clock(fallback_seconds)
-
-
-def _first_payload_value(payload: dict[str, object], *keys: str) -> str | None:
-    for key in keys:
-        value = payload.get(key)
-        text = str(value or "").strip()
-        if text:
-            return text
-    return None
-
-
-def _first_payload_int(payload: dict[str, object], *keys: str) -> int:
-    for key in keys:
-        value = payload.get(key)
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            continue
-    return 0
-
-
-def _normalize_bifrost_mapvote_pretty_name(current_map: str | None, current_game_mode: str | None) -> str | None:
-    map_name = str(current_map or "").strip()
-    game_mode = str(current_game_mode or "").strip()
-    if not map_name and not game_mode:
-        return None
-
-    combined = f"{map_name} {game_mode}".strip()
-    if combined in MAPS:
-        return combined
-    return combined or map_name or None
-
-
-def _normalize_bifrost_current_map_id(raw_state: dict[str, object]) -> str | None:
-    payload = _coerce_bifrost_gamestate_payload(raw_state.get("data"))
-    if isinstance(payload, dict):
-        for key in (
-            "currentMapId",
-            "current_map_id",
-            "currentMapRconName",
-            "current_map_rcon_name",
-            "mapId",
-            "map_id",
-            "mapName",
-            "map_name",
-        ):
-            value = str(payload.get(key) or "").strip()
-            if value:
-                return value
-
-        current_pretty = _normalize_bifrost_mapvote_pretty_name(
-            _first_payload_value(payload, "currentMap", "current_map", "map", "mapName", "map_name"),
-            _first_payload_value(payload, "currentGameMode", "current_game_mode", "gameMode", "gamemode", "game_mode"),
-        )
-        if current_pretty and current_pretty in MAPS:
-            return MAPS[current_pretty]
-
-    return None
-
-
 async def rcon_set_rotation(map_ids: list[str]):
     try:
         return await _get_mapvote_backend().set_mapvote_rotation(map_ids)
@@ -376,78 +280,6 @@ async def fetch_gamestate():
         _set_last_gamestate_error("empty response from HLL backend")
         MAPVOTE_LOGGER.warning("Mapvote gamestate read failed: empty response")
         return None
-
-    if getattr(_get_mapvote_backend(), "provider", "") == "bifrost":
-        payload = _coerce_bifrost_gamestate_payload(data.get("data"))
-        score_payload = payload.get("score") if isinstance(payload.get("score"), dict) else {}
-        team1 = data.get("team1") if isinstance(data.get("team1"), dict) else {}
-        team2 = data.get("team2") if isinstance(data.get("team2"), dict) else {}
-        match_time_remaining_seconds = data.get("matchTimeRemainingSeconds")
-        current_map_id = _normalize_bifrost_current_map_id(data)
-        current_map_name = _first_payload_value(
-            payload,
-            "currentMap",
-            "current_map",
-            "map",
-            "mapName",
-            "map_name",
-            "server.map.name",
-        )
-        current_game_mode = _first_payload_value(
-            payload,
-            "currentGameMode",
-            "current_game_mode",
-            "gameMode",
-            "gamemode",
-            "game_mode",
-            "server.map.gamemode",
-        )
-        server_name = _first_payload_value(
-            payload,
-            "serverName",
-            "server_name",
-            "server",
-            "name",
-            "server.name",
-        ) or "Unknown server"
-        raw_time_remaining = _normalize_raw_time_remaining(
-            payload.get("timeRemaining")
-            or payload.get("time_remaining")
-            or payload.get("remainingTime")
-            or payload.get("remaining_time")
-            or payload.get("server.map.timeremaining")
-            or "",
-            match_time_remaining_seconds,
-        )
-
-        try:
-            current_map_pretty = _normalize_bifrost_mapvote_pretty_name(current_map_name, current_game_mode)
-            if current_map_id and current_map_id in MAP_ID_TO_PRETTY:
-                current_map_pretty = MAP_ID_TO_PRETTY[current_map_id]
-            if current_map_pretty is None:
-                MAPVOTE_LOGGER.info(
-                    "Mapvote Bifrost gamestate missing current map fields; payload_keys=%s top_level_keys=%s",
-                    sorted(payload.keys()),
-                    sorted(data.keys()),
-                )
-            parsed = {
-                "current_map_id": current_map_id,
-                "current_map_pretty": current_map_pretty or current_map_name or "Unknown",
-                "current_image_name": current_map_pretty or current_map_name or "Unknown",
-                "time_remaining": float(match_time_remaining_seconds or 0),
-                "raw_time_remaining": raw_time_remaining,
-                "axis_players": int(team2.get("playerCount") or _first_payload_int(payload, "game.hll.axisplayers.total") or 0),
-                "allied_players": int(team1.get("playerCount") or _first_payload_int(payload, "game.hll.alliedplayers.total") or 0),
-                "axis_score": int(team2.get("score") or score_payload.get("axis") or _first_payload_int(payload, "game.hll.axisscore") or 0),
-                "allied_score": int(team1.get("score") or score_payload.get("allies") or score_payload.get("allied") or _first_payload_int(payload, "game.hll.alliedscore") or 0),
-                "server_name": server_name,
-            }
-            _set_last_gamestate_error(None)
-            return parsed
-        except Exception as e:
-            _set_last_gamestate_error(f"Bifrost gamestate parse error: {e}")
-            MAPVOTE_LOGGER.warning("Mapvote Bifrost gamestate parse failed: %s | payload=%r", e, data)
-            return None
 
     res = data
     cur = res.get("current_map", {})

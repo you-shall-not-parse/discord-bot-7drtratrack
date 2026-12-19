@@ -2,9 +2,8 @@
 import ipaddress
 import json
 import re
-from urllib.parse import parse_qs, urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse
 
-import aiohttp
 from aiohttp.resolver import DefaultResolver
 
 
@@ -23,13 +22,6 @@ def source_url(link):
         address = None
     if address is not None and not address.is_global:
         raise ValueError("Stats host must be public")
-    path = parsed.path.rstrip("/")
-    is_bifrost = any(host == domain or host.endswith("." + domain) for domain in ("bifrostgaming.com", "bifroststats.com"))
-    direct = re.fullmatch(r"/hll/[A-Za-z0-9_-]+/[0-9a-fA-F-]{36}(?:/crcon)?", path)
-    if direct:
-        if not is_bifrost:
-            raise ValueError("Unsupported Bifrost stats host")
-        return urlunparse((parsed.scheme, parsed.netloc.lower(), path.removesuffix("/crcon") + "/crcon", "", "", ""))
     api = WarDiaryCog._crcon_match_api_url(canonical)
     if not api:
         raise ValueError("Use a specific completed match stats link")

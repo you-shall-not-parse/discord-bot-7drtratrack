@@ -96,10 +96,8 @@ pin the persistent Public status message if it is older than that history window
 Status cards for the same live-server link are deduplicated by their latest edit.
 It requires **View Channel** and **Read Message
 History** in each configured channel. Only Discord CDN/proxy images are
-accepted as website card backgrounds. If no channel is configured or no embed
-can be read, the website falls back to its read-only HLL backend status.
-If other server cards are present but Public is missing, Public is fetched
-separately using `BIFROST_SERVER_ID2`, preserving the other live-status cards.
+accepted as website card backgrounds. The Public card always reads CRCON
+using the bot's configured admin API. Other Discord cards remain separate.
 
 When the clan Twitch destination is known, add its HTTPS URL to show an active
 Quick Link; otherwise the dashboard displays it as TBC:

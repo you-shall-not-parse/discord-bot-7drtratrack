@@ -102,14 +102,15 @@ def test_admin_role_protection(client):
 
 
 def test_status_and_server_scope(monkeypatch):
-    monkeypatch.setattr(config, "HLL_BACKEND_PROVIDER", "crcon")
+    monkeypatch.setenv("HLL_BACKEND_PROVIDER", "retired")
+    assert config.get_hll_backend_status()["provider"] == "crcon"
     assert config.configured_servers({"server_2": "Public", "hllv": "HLLV"}) == {"server_2": "Public"}
     state = {"current_map": {"pretty_name": "Foy"}, "num_allied_players": 21, "num_axis_players": 23}
     assert EventMapRequests._player_count(state) == 44
     status = FrontlineWeb._normalise_server_status(state, "7DR")
     assert (status["map"], status["players"]) == ("Foy", 44)
 
-def test_rules_acknowledged_once_without_bifrost_count(client):
+def test_rules_acknowledged_once_with_boolean_result(client):
     from cogs.broadcast_killfeed import BroadcastKillfeed, RollingFeed
     cog = object.__new__(BroadcastKillfeed)
     cog.rules_next_at = {}
@@ -129,3 +130,25 @@ def test_wrong_midpoint_is_reported(client):
     client._request = AsyncMock(side_effect=[ok({"id": "foy"}), ok(["a", "b", "wrong", "d", "e"])])
     with pytest.raises(HLLBackendError, match="Sector 3"):
         asyncio.run(client.set_sector_layout("foy", ["RANDOM", "RANDOM", "target", "RANDOM", "RANDOM"]))
+
+
+def test_saved_raid_cannot_poll_retired_host():
+    from cogs.raid import Raid
+    raid = object.__new__(Raid)
+    raid._fetch_public_json = AsyncMock()
+    assert asyncio.run(raid._fetch_crcon_live_state("https://frostbite.bifrostgaming.com/hll/old")) is None
+    raid._fetch_public_json.assert_not_called()
+
+
+def test_retired_server_never_falls_back_to_public():
+    from hll_API_backend import get_hll_backend_client, HLLBackendConfigError
+    with pytest.raises(HLLBackendConfigError):
+        get_hll_backend_client("hllv")
+    assert isinstance(get_hll_backend_client("server_2"), CRCONBackendClient)
+
+
+def test_layout_aborts_if_layer_changes_before_write(client):
+    client._request = AsyncMock(return_value=ok({"id": "foy_warfare"}))
+    with pytest.raises(HLLBackendError, match="Map changed"):
+        asyncio.run(client.set_sector_layout("carentan_warfare", ["RANDOM"] * 5))
+    client._request.assert_awaited_once_with("GET", "get_map", None)

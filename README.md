@@ -112,17 +112,10 @@ The officer panel also needs `OFFICER_WEBSITE_PIN` in the server environment and
 is included in the requirements. The disabled legacy LoreCogV2 uses `pdf2image`
 and additionally needs the Ubuntu `poppler-utils` package if enabled.
 
-For the 7DR public HLL server, use [the CRCON migration guide](deploy/crcon-bot.md).
-Run the read-only check before changing the active provider. The bot defaults
-to Bifrost when the provider variable is absent.
-
-Features that manage HLL servers through Bifrost also require
-`BIFROST_CLIENT_ID` and `BIFROST_CLIENT_SECRET`. Public is the default HLL
-server and uses `BIFROST_SERVER_ID2` for map requests, admin cam, and shared
-player lookups. HLLV keeps its separate `BIFROST_HLLV_SERVER_ID` (or
-`BIFROST_SERVER_ID3`) configuration. Events is retired and is no longer a
-selectable backend. Pending Events requests are cancelled at startup; old
-Events admin-cam timers are discarded without changing Public or HLLV grants.
+The 7DR bot uses CRCON for the Public HLL server. Configure `CRCON_PANEL_URL`
+and `CRCON_API_KEY` privately, then run the [read-only checks](deploy/crcon-bot.md).
+Use `RAID_HOME_STATS_URL` for the public scoreboard. Only Public is selectable.
+Pending requests and timers for retired servers are never redirected to Public.
 
 The extension list in `main.py` is the source of truth. Extensions are loaded
 independently, so a failed optional feature is logged without preventing healthy

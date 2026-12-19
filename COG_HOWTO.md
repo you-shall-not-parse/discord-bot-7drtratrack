@@ -143,11 +143,11 @@ Overview: Lets members request an immediate map change on the HLL public server 
 
 Slash commands: none.
 
-How to use: Members use the persistent panel in the configured request channel to request a map or temporary admin cam access. Map requests select Public or HLLV, then page through that game's base maps and exact mode and time-of-day variants. Public requests can also select the midpoint (Sector 3) from Bifrost's objective catalogue, or choose **Any midpoint** for a normal map change. The website request form offers the same midpoint choices. Admin cam requests select Public or HLLV and ask for a duration from 1 to 168 hours. Staff review either request in the approval channel and press **Approve Request** or **Deny**.
+Members can request a Public map or temporary Spectator access from the panel. Choose a variant and optionally a Sector 3 midpoint. The website offers the same options. Staff approve or deny each request.
 
-Midpoint approval: If the exact requested variant is already running on Public, the bot applies its sector layout immediately. Otherwise it changes map, waits 90 seconds, verifies the requested variant is running, then applies the layout. The selected midpoint occupies Sector 3; the other four sectors use `RANDOM`. Public HLL applies objectives to the running match without a second restart, as documented by Bifrost. An unloaded map or invalid live objective leaves the request pending with an error for staff to retry. Map approvals for the same server run one at a time. HLLV keeps its existing map-only request flow.
+For a midpoint request, the bot waits for players and checks the running variant. If needed it calls `set_map` once, waits 90 seconds and checks again. It then calls `set_game_layout` with the selected midpoint and four random sectors. The game can restart the match when applying the layout. Check the returned objectives before retrying a failed request.
 
-Rules and notes: Map approval immediately calls Bifrost's `guildChangeMap` mutation, so staff should confirm the requested variant before approving. Public map changes target the configured `BIFROST_SERVER_ID2`; HLLV map changes target the configured `BIFROST_HLLV_SERVER_ID`. Admin cam approval grants temporary `Spectator` access on Public (`server_2`) or HLLV (`hllv`) and schedules its automatic removal using `/t17admincam`'s existing lifecycle. HLLV admin cam uses the same separate EOS-ID cache/live-player resolution as the slash command; the first lookup requires the member to be connected to HLLV with an in-game name matching a Discord name. Approvers must be administrators, have Manage Server, or hold the configured map-admin role. The request-channel panel shows the two most recent approvals or rejections and includes a button for members to view their stored HLL T17 ID and HLL Records profile. Each game's Bifrost map catalogue is cached separately for at least four hours to respect its rate limit.
+A plain map approval changes the map immediately. Staff need Administrator, Manage Server or the configured map-admin role. Admin camera approval grants temporary Spectator access and schedules its removal.
 
 ## `contentfeed.py`
 
@@ -282,7 +282,7 @@ nickname, username, or user ID. That selection lasts for the current website
 login and supplies the member identity for map and admin-cam requests. It is
 self-selected, not a verified Discord login; staff approval is still required.
 Administrators can change its status from `/admin`. The **Server status** page
-also exposes Public/HLLV map and admin-cam requests through
+also exposes Public map and admin-cam requests through
 the existing Discord staff approval workflow. The **Knowledge base** searches
 the articles in `liberationapp/knowledge_base.json`; edit that JSON file to add
 or maintain clan-authored procedures without changing Python or JavaScript.
@@ -316,7 +316,7 @@ Rules and notes: This cog has important nuance. Short LOAs are one-off, daily, o
 
 ## `wardiary.py`
 
-The All-time leaderboard tab on the website and `/wardiary_leaderboard [page]` show the 7DR kills leaderboard. It adds raw kills (not kills plus assists), deaths, match counts, K/D, and kills per match from completed CRCON or Bifrost match exports. Players are grouped by their stable game player ID and included when a linked match identifies them with a 7DR tag or their T17 ID is in the bot's stored `131st Infantry Brigade` mapping. An untagged, unmapped player is omitted until their ID can be identified. The importer checks every five minutes, caches successful exports for a day, and retries failed exports after 15 minutes. It uses match-specific stats links saved in the diary; generic server pages cannot supply a match export. Missing, unsupported, duplicated, failed, and stale links are counted visibly. A link assigned to multiple entries is excluded until corrected. Replacing a link or deleting an entry removes its old contribution immediately; replacement stats appear after import. The cache lives in `data/wardiary_stats_state.json` (or under `BOT_DATA_DIR`).
+The All-time leaderboard tab on the website and `/wardiary_leaderboard [page]` show the 7DR kills leaderboard. It adds raw kills (not kills plus assists), deaths, match counts, K/D, and kills per match from completed CRCON match exports. Players are grouped by their stable game player ID and included when a linked match identifies them with a 7DR tag or their T17 ID is in the bot's stored `131st Infantry Brigade` mapping. An untagged, unmapped player is omitted until their ID can be identified. The importer checks every five minutes, caches successful exports for a day, and retries failed exports after 15 minutes. It uses match-specific stats links saved in the diary; generic server pages cannot supply a match export. Missing, unsupported, duplicated, failed, and stale links are counted visibly. A link assigned to multiple entries is excluded until corrected. Replacing a link or deleting an entry removes its old contribution immediately; replacement stats appear after import. The cache lives in `data/wardiary_stats_state.json` (or under `BOT_DATA_DIR`).
 
 Use `/wardiary_edit` inside a result thread, or provide its forum-post link or thread ID as `entry`. Supply only the fields to correct: `opponent`, `match_date` (DD/MM/YY), `map_name`, `midpoint`, `result` (7DR score first), `match_type`, `played_as`, or `stats_link`. Set `clear_stats_link: true` to remove a link. Example: `/wardiary_edit entry:<post link> result:2-3 played_as:Axis`. Administrators, members with Manage Server, or members with a configured War Diary role can edit. Corrections update the saved entry, result-post text, image, title, map tag, faction sides, and exports while preserving the original submitter. A linked review thread is renamed to match the correction. The bot needs Manage Threads and access to edit its original result message. Archived or locked result threads are temporarily opened and restored after editing.
 
@@ -326,7 +326,7 @@ Slash commands: `/wardiary_export`, `/transcript`.
 
 How to use: Use the submission button in the War Diary forum to record results. Select the map and its midpoint, then choose the combined match type and result. Choose `Other / not listed` to type a midpoint that is not in the catalogue. Finally select **Played as**: Axis, Allies, British, or Canadians; this opens the date and optional stats-link form. Each successful submission also opens `Event Review 7DR Vs OPPONENT MAP DD/MM/YY` in the event review channel. Run `/transcript` inside one of those threads to privately download its full discussion as a text file. Members with a configured War Diary role can run `/wardiary_export` to download a CSV containing the match date, map, midpoint, clans played, result, played-as faction, Allied clan, Axis clan, and stats link. Downloads are only shown to the person who ran the command.
 
-Rules and notes: Event review threads are created in channel `1116768642017796146`; the bot needs View Channel, Send Messages, Create Public Threads, Send Messages in Threads, and Read Message History there. `/transcript` only works within threads belonging to that channel. British and Canadians are recorded on the Allied side while preserving the exact **Played as** choice. Older saved matches are backfilled from their forum posts during export. Retired `7dr-stats.hlladmin.com` links are rewritten to `7drstats.hllfrontline.com`; retired RMC Events links are moved to its Bifrost server; and Bifrost server links use the `/crcon` proxy. For a public CRCON `/games/{id}` link, the exporter inspects the corresponding match API and compares its Allied/Axis score with the recorded War Diary result. Clan-tagged player names are used as a fallback. A missing link, inaccessible match, unsupported stats provider, or inconclusive result leaves the side cells blank rather than guessing.
+Rules and notes: Event review threads are created in channel `1116768642017796146`; the bot needs View Channel, Send Messages, Create Public Threads, Send Messages in Threads, and Read Message History there. `/transcript` only works within threads belonging to that channel. British and Canadians are recorded on the Allied side while preserving the exact **Played as** choice. Older saved matches are backfilled from their forum posts during export. Retired `7dr-stats.hlladmin.com` links are rewritten to `7drstats.hllfrontline.com`. Replace retired match links with the corresponding CRCON game URL. For a public CRCON `/games/{id}` link, the exporter inspects the corresponding match API and compares its Allied/Axis score with the recorded War Diary result. Clan-tagged player names are used as a fallback. A missing link, inaccessible match, unsupported stats provider, or inconclusive result leaves the side cells blank rather than guessing.
 
 ## `t17lookup.py`
 
@@ -340,13 +340,13 @@ Rules and notes: This is a correction tool. Use it when data matching fails, not
 
 ## `t17serveradmin.py`
 
-Overview: Grants temporary Bifrost Spectator/admin-cam access using a member's shared T17 ID and automatically removes it when the selected duration expires.
+Overview: Grants temporary CRCON Spectator/admin-cam access using a member's shared T17 ID and automatically removes it when the selected duration expires.
 
 Slash commands: `/t17admincam`, `/hll_backend_status`.
 
-How to use: Run `/t17admincam`, select the Discord member, choose Public or HLLV server, and enter a duration from 1 to 168 hours.
+How to use: Run `/t17admincam`, select the Discord member, choose Public, and enter a duration from 1 to 168 hours.
 
-Rules and notes: Set `BIFROST_HLLV_SERVER_ID` to the Vietnam server's Bifrost server ID before selecting HLLV server. `BIFROST_SERVER_ID3` is accepted as a legacy fallback. The HLLV target uses Bifrost game type `HLLV` and resolves its separate EOS platform ID from the live HLLV player roster. On the first lookup, the player must be connected and their in-game name must match their Discord display name, username, or global name. Successful EOS mappings are saved in `data/hllv_platform_ids.json`, so later grants work while the player is offline. HLL T17 IDs and HLLV EOS IDs are never stored in the same mapping. Grants and scheduled removals are tracked separately for each server.
+Only Public is available. Existing game admin roles are preserved. Temporary Spectator grants and scheduled removals are tracked across restarts.
 
 ## `applyroletomessage.py`
 
@@ -421,14 +421,14 @@ to reuse the panel across restarts.
 
 ## In-game broadcast kill feed
 
-`cogs.broadcast_killfeed` displays recent Bifrost kills in the server broadcast
+`cogs.broadcast_killfeed` displays recent CRCON kills in the server broadcast
 banner, for example `SoldierOne [M1 GARAND] EnemyPlayer`. Team kills have a
 `[TK]` prefix. This uses the game's existing banner; its position, font, and
 colour are controlled by HLL, so it cannot reproduce Call of Duty's HUD exactly.
 
 Administrators and members with the server admin role can use:
 
-- `/killfeed action:on server:Public` (or choose `HLLV`)
+- `/killfeed action:on server:Public`
 - `/killfeed action:status server:Public`
 - `/killfeed action:test server:Public` to send a sample kill/TK banner immediately
 - `/killfeed action:off server:Public` to stop updates and clear the banner
@@ -437,7 +437,7 @@ Administrators and members with the server admin role can use:
   three months of VIP on that game server
 - `/killfeed action:on server:Public challenge:all` to enable all five mini challenges
 - `/killfeed action:rules_test server:Public` to send the configured challenge
-  rules through `guildSendMessageToAll` immediately, without awarding VIP
+  rules through `message_all_players` immediately, without awarding VIP
 - `/killfeed action:on server:Public awards:false` to disable awards
 
 Mini challenges default to three calendar months of VIP for the first eligible
@@ -475,8 +475,8 @@ Omitting `challenge` while setting `award_kills` updates the original total-kill
 target, preserving any configured mini challenges.
 
 At a new match start, the welcome remains in the normal kill-feed banner, and
-the active challenges and VIP prizes are also sent via `guildSendMessageToAll`.
-Bifrost describes this as a moderator chat message, separate from the broadcast
+the active challenges and VIP prizes are also sent via `message_all_players`.
+CRCON sends these messages separately from the broadcast
 overlay. Each challenge is sent on its own line in `Challenge - Win condition`
 format, for example `Kill Target - First to 35 enemy kills`, using the configured
 target. Each message starts with `Reward is X months VIP, enemy kills only, first to reach!`,
@@ -484,11 +484,11 @@ using the configured reward duration. Challenges with different durations get
 separate messages. Actual newline characters separate the lines. The rules are split
 into messages of at most 200 characters, sent at least six seconds apart. Rules
 messages expire after two minutes or at the next match start, so old rules do
-not keep appearing later in the match. Empty-server deliveries and API failures
+not keep appearing later in the match. Failed or unacknowledged deliveries
 are retried within that window. `status` shows rules messages waiting, the last
 accepted rules message, and any delivery errors. `rules_test` uses the same
 delivery path and works without waiting for a new match. A lost API response
-can cause a repeated message on retry; Bifrost does not offer idempotent delivery.
+can cause a repeated message on retry. A true acknowledgement clears that message.
 
 Award settings are optional and saved separately for each server. Omitting them
 keeps the current settings. Set `award_kills` (1 to 10,000) to choose the target;
@@ -499,9 +499,9 @@ The feed announces the winner in a separate banner before the next kill page:
 `PlayerName, congrats on reaching 50 kills`.
 Mini-challenge winners get `PlayerName, congrats on winning ChallengeName!`.
 The feed also grants the configured VIP duration (three calendar months by
-default) through Bifrost, using the winner's
+default) through CRCON, using the winner's
 platform ID from the kill log. The expiry is calculated from the winning kill;
-Bifrost accepts whole days, so it rounds up to cover that date. Existing VIP
+CRCON receives the exact UTC deadline. Existing VIP
 that lasts longer (or has no expiry) is preserved. This covers the server where
 the player won. Rewards require a platform ID; names alone are never used to
 guess an account. The congratulations banner does not confirm VIP succeeded.
@@ -514,7 +514,7 @@ avoid extending it again after a lost response. `status` shows pending rewards,
 the last processed winner, and VIP errors separately from broadcast errors.
 The reward ledger also enforces the one-prize-per-player limit after restarts.
 
-Automated checks on Ubuntu (these simulate Bifrost and grant no real VIP):
+Automated checks on Ubuntu (these simulate CRCON and grant no real VIP):
 
 ```bash
 ./.venv/bin/python -m pytest tests/test_broadcast_killfeed.py tests/test_killfeed_vip_rewards.py tests/test_killfeed_challenges.py -q
@@ -523,10 +523,10 @@ Automated checks on Ubuntu (these simulate Bifrost and grant no real VIP):
 The server choice defaults to Public. Both servers start disabled. Settings
 persist in `data/broadcast_killfeed.json` (under `BOT_DATA_DIR` when configured).
 The cog loads with the bot; restart after deploying to register the command.
-It uses the existing Bifrost credentials, server IDs, and configured API URLs.
+It uses the configured CRCON panel URL and API key.
 
 If no banner appears, use `test` on the same server you are playing on. This
-sends a sample directly and reports whether Bifrost accepted it, without
+sends a sample directly and reports whether CRCON accepted it, without
 waiting for a real kill. It does not enable the feed. An enabled feed keeps the
 test for up to 45 seconds, or advances to queued kills after 10 seconds. If the feed is
 disabled, use `off` with the same server to clear the test. `status` reports
@@ -536,13 +536,11 @@ last accepted broadcast, and any last error. It also reports whether polling and
 display schedulers are running, active workers, the last log-request attempt,
 and remaining cooldown times. Status responds without waiting for a network
 worker's server lock and restarts stopped schedulers when the cog is loaded.
-Acceptance by Bifrost
+Acceptance by CRCON
 does not confirm that the banner rendered on a player's screen.
 
-The feed reads `guildGetRawLogs` every 16 seconds (a one-second safety margin
-above the API's 15-second limit) and parses the original RCON
-kill and team-kill messages. It uses a separate cache from processed map-vote
-logs and respects the raw endpoint's per-server limit. Recognised kills are queued
+The feed reads structured events from `get_recent_logs` every 16 seconds.
+Recognised kills are queued
 in arrival order, oldest first within each returned batch. The banner shows up to
 five kills per page within 500 characters. While kills are waiting, pages advance
 every 10 seconds independently of log polling. The final page stays for 45 seconds
@@ -556,7 +554,7 @@ Delayed logs from before that match start are ignored. Enabling the feed or
 restarting the bot establishes a baseline without replaying old banners or
 awards. Award tracking requires a match-start marker in the logs; if the current
 match's start is unavailable, tracking begins with the next observed match.
-Pages leave the queue only when Bifrost accepts the broadcast. Failed sends retain
+Pages leave the queue only when CRCON accepts the broadcast. Failed sends retain
 the waiting kills for retry. Rate-limit delays are read from structured errors or
 the endpoint's plain-text "Please wait N seconds" response; the local scheduler
 checks once a second and retries after the stated delay. Unknown API failures
@@ -564,37 +562,23 @@ use a 60-second backoff. Log and broadcast cooldowns are separate, so a raw-log
 limit does not pause already queued pages, and a broadcast limit does not stop
 log polling. Status retains each source's error until that source succeeds.
 Outages can delay expiry and updates.
-Public and HLLV use independently scheduled workers, so a slow request to one
-server does not stop the other. Workers have a 45-second timeout including lock
+The Public worker has a 45-second timeout including lock
 waits, record a visible error on timeout, and retain queued kills for retry.
 A watchdog checks every 10 seconds and restarts stopped poll/display schedulers
-without clearing their queues. The shared API client returns rate-limit waits
-longer than five seconds to its caller instead of sleeping inside a request;
-the feed schedules those waits and reports the remaining cooldown in status.
-The shared Bifrost client refreshes a rejected OAuth token once for HTTP 401
-or explicit authentication failures in a GraphQL response body, including
-`success:false` endpoint results. It retries only when no operation may have
-succeeded. A second rejection is surfaced with the HTTP status and configured
-API host; token values and client secrets are not logged. An explicit server
-permission failure does not trigger a refresh.
-Newly received kills up to two minutes old are accepted to tolerate Bifrost log
+without clearing their queues. If CRCON rejects the API key, check the bot
+account and key before restarting the service.
+Newly received kills up to two minutes old are accepted to tolerate CRCON log
 delivery delay; older incoming events are discarded. Accepted kills do not expire
 while waiting in the queue. Repeated events do not extend display time or join the
 queue again. Queue capacity is not capped: sustained arrivals above five kills
 per 10 seconds build a backlog, visible in `status`. Queue contents are in memory;
 restarting, unloading, or turning the feed off discards pending pages. Startup and
-re-enabling skip existing logs. The 15-second API limit and Bifrost's own log delivery delay still
-apply. The raw-log cache measures its interval from request start so a slow
-response does not cause the next scheduled poll to reuse the previous result.
-At sustained activity, log polling and page sends use about 600 API calls per
-hour per server, before other bot features and retries; the guild's combined
-request budget and any server-provided retry delays still apply.
+re-enabling skip existing logs.
 
 While enabled, the feed takes over the existing broadcast banner. Disable the
-broadcast rotation in Bifrost's Configuration > Server Messages to prevent it
+broadcast rotation in CRCON to prevent it
 overwriting the feed. Turning the feed off clears it; it does not restore a
 previous announcement. Disable the feed with the command before unloading the
 cog or stopping the bot if you want its last banner cleared.
 
-API references: [Send Broadcast](https://developer.bifrostgaming.com/hll/endpoints/send-broadcast)
-and [Get Raw Logs](https://developer.bifrostgaming.com/hll/endpoints/get-raw-logs).
+The bot uses `set_broadcast` for the banner and `message_all_players` for rules.

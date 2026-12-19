@@ -122,21 +122,9 @@ class WarDiaryExportTests(unittest.TestCase):
             "https://stats.example.test/api/get_map_scoreboard?map_id=123",
         )
 
-    def test_bifrost_game_link_uses_crcon_proxy(self) -> None:
-        self.assertEqual(
-            WarDiaryCog._crcon_match_api_url(
-                "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123/games/456"
-            ),
-            "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123/crcon/api/get_map_scoreboard?map_id=456",
-        )
-
-    def test_existing_bifrost_crcon_prefix_is_not_duplicated(self) -> None:
-        self.assertEqual(
-            WarDiaryCog._crcon_match_api_url(
-                "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123/crcon/games/456"
-            ),
-            "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123/crcon/api/get_map_scoreboard?map_id=456",
-        )
+    def test_display_keeps_the_migrated_crcon_game_path(self):
+        self.assertEqual(_display_stats_link("https://7drhistostats.hllfrontline.com/games/123"),
+                         "https://7drstats.hllfrontline.com/games/123")
 
     def test_rewrites_retired_7dr_stats_hostname(self) -> None:
         self.assertEqual(
@@ -150,39 +138,7 @@ class WarDiaryExportTests(unittest.TestCase):
             "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id=2572",
         )
 
-    def test_bifrost_server_link_gets_crcon_suffix(self) -> None:
-        self.assertEqual(
-            _normalize_stats_link(
-                "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123"
-            ),
-            "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/abc123/crcon",
-        )
-
-    def test_bifrost_display_link_stops_at_crcon(self) -> None:
-        self.assertEqual(
-            _display_stats_link(
-                "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/39384557d39d/crcon/games/11336"
-            ),
-            "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/39384557d39d/crcon",
-        )
-
-    def test_uses_direct_bifrost_uuid_match_endpoint(self) -> None:
-        match_url = (
-            "https://frostbite.bifrostgaming.com/hll/utahbeach_warfare/"
-            "923eed7b-6a86-57be-91e4-b5e4bc75c8cb/crcon"
-        )
-        self.assertEqual(WarDiaryCog._crcon_match_api_url(match_url), match_url)
-        self.assertEqual(
-            WarDiaryCog._crcon_match_api_url(match_url.removesuffix("/crcon")),
-            match_url,
-        )
-        self.assertEqual(
-            WarDiaryCog._crcon_match_api_url(
-                match_url.replace("https://frostbite", "https://www.frostbite").removesuffix("/crcon")
-            ),
-            match_url.replace("https://frostbite", "https://www.frostbite"),
-        )
-
+    def test_assigns_sides_from_match_score(self) -> None:
         payload = {
             "result": {
                 "result": {"allied": 2, "axis": 3},
@@ -200,14 +156,6 @@ class WarDiaryExportTests(unittest.TestCase):
                 is_clan_win=False,
             ),
             ("7DR", "RMC"),
-        )
-
-    def test_rewrites_retired_rmc_events_link_to_bifrost_crcon(self) -> None:
-        self.assertEqual(
-            WarDiaryCog._crcon_match_api_url(
-                "https://rmcevents-stats.hlladmin.com/api/get_map_scoreboard?map_id=11854"
-            ),
-            "https://frostbite.bifrostgaming.com/hll/leaderboards/servers/39384557d39d/crcon/api/get_map_scoreboard?map_id=11854",
         )
 
     def test_uses_score_and_recorded_result_to_assign_sides(self) -> None:
@@ -389,7 +337,7 @@ class WarDiaryFetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Good comms", transcript)
         self.assertIn("[Attachment: plan.png] https://example.test/plan.png", transcript)
 
-    async def test_frostbite_fetch_uses_browser_headers(self) -> None:
+    async def test_crcon_fetch_uses_browser_headers(self) -> None:
         class FakeRequestException(Exception):
             pass
 
@@ -411,7 +359,7 @@ class WarDiaryFetchTests(unittest.IsolatedAsyncioTestCase):
         cog._url_has_only_public_addresses = AsyncMock(return_value=True)
 
         with patch.dict(sys.modules, {"requests": requests_stub}):
-            payload = await cog._fetch_crcon_match("https://frostbite.bifrostgaming.com/match/crcon")
+            payload = await cog._fetch_crcon_match("https://stats.example.com/match/crcon")
 
         self.assertEqual(payload, {"result": {}})
         headers = captured["headers"]

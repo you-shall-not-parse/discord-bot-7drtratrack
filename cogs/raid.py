@@ -8,7 +8,6 @@ import os
 import random
 import re
 import socket
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -21,6 +20,7 @@ from discord.ext import commands
 
 from clan_t17_lookup import ClanT17Lookup
 from config import MAIN_GUILD_ID
+from config.hll_API_config import retired_stats_host
 from data_paths import data_path
 from state_io import atomic_json_dump
 
@@ -59,9 +59,6 @@ RAID_PURGE_SECONDS = 12 * 60 * 60
 RAID_MEDIA_EXTENSIONS = {".gif", ".png"}
 RAID_EMBED_IMAGE_EXTENSIONS = {".gif", ".png"}
 MAX_STATS_RESPONSE_BYTES = 2 * 1024 * 1024
-BIFROST_SERVER_PATTERN = re.compile(r"/servers/([A-Za-z0-9-]+)", re.IGNORECASE)
-FROSTBITE_TOKEN_URL = "https://frostbite.bifrostgaming.com/api/keycloak/token"
-FROSTBITE_GRAPHQL_URL = "https://api.dev.bifrostgaming.com/graphql"
 UK_TIMEZONE = ZoneInfo("Europe/London")
 
 
@@ -80,6 +77,7 @@ def _valid_stats_url(value: str) -> bool:
         parsed.scheme in {"http", "https"}
         and bool(parsed.netloc)
         and bool(parsed.hostname)
+        and not retired_stats_host(parsed.hostname)
         and parsed.username is None
         and parsed.password is None
     )
@@ -192,7 +190,7 @@ class RaidModal(discord.ui.Modal, title="Initiate Raid"):
         supplied_stats_url = self.stats_link.value.strip()
         if supplied_stats_url and not _valid_stats_url(supplied_stats_url):
             await interaction.response.send_message(
-                "Please enter a complete CRCON or Bifrost `http://` or `https://` link.",
+                "Please enter a complete CRCON `http://` or `https://` link.",
                 ephemeral=True,
             )
             return
@@ -492,10 +490,6 @@ class Raid(commands.Cog):
         RAID_CONTENT_DIR.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
         self._creation_lock = asyncio.Lock()
-        self._bifrost_lock = asyncio.Lock()
-        self._frostbite_token: str | None = None
-        self._frostbite_token_expires_at = 0.0
-        self._bifrost_server_ids: dict[str, str] = {}
         self._t17_lookup = ClanT17Lookup(logger=LOGGER)
         self._clan_links = self._load_clan_links()
         self._control_state = self._load_control_state()
@@ -628,9 +622,6 @@ class Raid(commands.Cog):
     def _server_key(stats_url: str) -> str:
         parsed = urlparse(stats_url)
         hostname = (parsed.hostname or "").casefold()
-        bifrost_match = BIFROST_SERVER_PATTERN.search(parsed.path)
-        if hostname.endswith(".bifrostgaming.com") and bifrost_match:
-            return f"bifrost:{bifrost_match.group(1).casefold()}"
         path = parsed.path or ""
         api_index = path.casefold().find("/api/")
         prefix = path[:api_index] if api_index >= 0 else ""
@@ -1083,6 +1074,8 @@ class Raid(commands.Cog):
         }
 
     async def _fetch_crcon_live_state(self, stats_url: str) -> dict[str, object] | None:
+        if not _valid_stats_url(stats_url):
+            return None
         parsed = urlparse(stats_url)
         path = parsed.path or ""
         api_index = path.lower().find("/api/")
@@ -1105,173 +1098,8 @@ class Raid(commands.Cog):
             public_info_payload,
         )
 
-    async def _get_frostbite_service_token(self) -> str:
-        now = time.time()
-        if self._frostbite_token and now < self._frostbite_token_expires_at - 30:
-            return self._frostbite_token
-
-        def request_token() -> tuple[str, int]:
-            response = requests.post(
-                FROSTBITE_TOKEN_URL,
-                headers={"Accept": "application/json", "User-Agent": "7DR-RaidBot/1.0"},
-                timeout=12,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            token = str(payload.get("access_token") or "").strip()
-            if not token:
-                raise ValueError("Frostbite did not return a service token")
-            return token, int(payload.get("expires_in") or 300)
-
-        token, expires_in = await asyncio.to_thread(request_token)
-        self._frostbite_token = token
-        self._frostbite_token_expires_at = time.time() + max(60, expires_in)
-        return token
-
-    async def _frostbite_graphql(
-        self,
-        query: str,
-        variables: dict[str, object],
-        *,
-        retry_auth: bool = True,
-    ) -> dict[str, object]:
-        token = await self._get_frostbite_service_token()
-
-        def request() -> tuple[int, dict[str, object]]:
-            response = requests.post(
-                FROSTBITE_GRAPHQL_URL,
-                headers={
-                    "Accept": "application/json",
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "7DR-RaidBot/1.0",
-                },
-                json={"query": query, "variables": variables},
-                timeout=15,
-            )
-            payload = response.json()
-            return response.status_code, payload if isinstance(payload, dict) else {}
-
-        status, payload = await asyncio.to_thread(request)
-        errors = payload.get("errors")
-        error_messages = [
-            str(error.get("message") or "Bifrost GraphQL error")
-            for error in errors
-            if isinstance(error, dict)
-        ] if isinstance(errors, list) else []
-        unauthenticated = status == 401 or any("authenticated" in message.lower() for message in error_messages)
-        if unauthenticated and retry_auth:
-            self._frostbite_token = None
-            self._frostbite_token_expires_at = 0.0
-            return await self._frostbite_graphql(query, variables, retry_auth=False)
-        if status >= 400 or error_messages:
-            raise RuntimeError("; ".join(error_messages) or f"Bifrost HTTP {status}")
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            raise RuntimeError("Bifrost returned no GraphQL data")
-        return data
-
-    async def _fetch_bifrost_live_state(self, stats_url: str) -> dict[str, object] | None:
-        match = BIFROST_SERVER_PATTERN.search(urlparse(stats_url).path)
-        if match is None:
-            return None
-        public_server_id = match.group(1)
-
-        try:
-            async with self._bifrost_lock:
-                api_server_id = self._bifrost_server_ids.get(public_server_id)
-                if api_server_id is None:
-                    if re.fullmatch(
-                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
-                        public_server_id,
-                        re.IGNORECASE,
-                    ):
-                        api_server_id = public_server_id
-                    else:
-                        resolve_data = await self._frostbite_graphql(
-                            """
-                            query ServerIdFromShortId($gameType: String!, $shortId: String!) {
-                              serverIdFromShortId(gameType: $gameType, shortId: $shortId)
-                            }
-                            """,
-                            {"gameType": "HLL", "shortId": public_server_id},
-                        )
-                        api_server_id = str(resolve_data.get("serverIdFromShortId") or "").strip()
-                    if not api_server_id:
-                        raise RuntimeError("Bifrost could not resolve the public server ID")
-                    self._bifrost_server_ids[public_server_id] = api_server_id
-
-                data = await self._frostbite_graphql(
-                    """
-                    query RaidLive($serverId: ID!, $publicServerId: String!, $gameType: String!) {
-                      getGameState(serverId: $serverId, gameType: $gameType) { data timestamp }
-                      getPlayers(serverId: $serverId, gameType: $gameType) { players totalCount timestamp }
-                      serverMatches(gameType: $gameType, serverId: $publicServerId, limit: 0) {
-                        activeMatch { mapName gamemode }
-                      }
-                    }
-                    """,
-                    {
-                        "serverId": api_server_id,
-                        "publicServerId": public_server_id,
-                        "gameType": "HLL",
-                    },
-                )
-        except (requests.RequestException, json.JSONDecodeError, ValueError, RuntimeError) as exc:
-            LOGGER.warning(
-                "Bifrost live state is unavailable for public server %s: %s",
-                public_server_id,
-                exc,
-            )
-            return None
-
-        game_state_result = data.get("getGameState")
-        game_state = game_state_result.get("data") if isinstance(game_state_result, dict) else {}
-        payload = game_state if isinstance(game_state, dict) else {}
-        players_result = data.get("getPlayers")
-        player_count = self._integer(
-            players_result.get("totalCount") if isinstance(players_result, dict) else None
-        )
-        if player_count is None:
-            player_count = self._integer(payload.get("server.players.total"))
-        player_list = players_result.get("players") if isinstance(players_result, dict) else None
-        player_records = self._player_records_from_list(
-            player_list,
-            allied_faction=payload.get("game.hll.alliedfaction.index"),
-            axis_faction=payload.get("game.hll.axisfaction.index"),
-        )
-
-        matches_result = data.get("serverMatches")
-        active_match = matches_result.get("activeMatch") if isinstance(matches_result, dict) else {}
-        map_name = self._map_name(
-            active_match.get("mapName") if isinstance(active_match, dict) else None
-        ) or self._map_name(payload.get("server.map.name") or payload.get("mapId"))
-        updated_at = (
-            str(game_state_result.get("timestamp") or datetime.now(timezone.utc).isoformat())
-            if isinstance(game_state_result, dict)
-            else datetime.now(timezone.utc).isoformat()
-        )
-
-        return {
-            "available": True,
-            "source": "Bifrost",
-            "map": map_name or "Unknown",
-            "players": player_count,
-            "max_players": self._integer(payload.get("server.players.max")),
-            "time_remaining_seconds": self._duration_seconds(
-                payload.get("server.map.timeremaining")
-            ),
-            "player_records": player_records,
-            "player_detection_available": isinstance(player_list, list),
-            "updated_at": updated_at,
-        }
-
     async def _fetch_live_state(self, stats_url: str, guild_id: int | None = None) -> dict[str, object]:
-        hostname = (urlparse(stats_url).hostname or "").lower()
-        if hostname == "frostbite.bifrostgaming.com" or hostname.endswith(".bifrostgaming.com"):
-            state = await self._fetch_bifrost_live_state(stats_url)
-        else:
-            state = await self._fetch_crcon_live_state(stats_url)
+        state = await self._fetch_crcon_live_state(stats_url)
         if state is None:
             return {
                 "available": False,
@@ -1661,7 +1489,7 @@ class Raid(commands.Cog):
             title="Server Raiding",
             description=(
                 "Start a new server raid call below. You will be asked for the clan, "
-                "an announcement, and an optional CRCON or Bifrost server stats link. "
+                "an announcement, and an optional CRCON server stats link. "
                 "Once a clan link is saved, you can leave the link blank next time.\n\n"
                 "Use **Seed 7DR** to seed immediately or schedule a UK-time interest post."
             ),
