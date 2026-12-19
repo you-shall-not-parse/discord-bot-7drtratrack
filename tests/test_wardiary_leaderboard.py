@@ -74,6 +74,20 @@ def test_leaderboard_clan_filter_stable_identity_ties_and_updated_name():
     assert len(leaderboard([match()], {source: saved}, known_ids={"two"})["rows"]) == 2
 
 
+def test_archived_exports_count_offline_only_and_never_twice():
+    from war_diary_stats import sources
+    from deploy.check_7dr import audit_matches
+    mid = "543d32e8-5448-5013-9199-da2821df070b"
+    link = f"https://frostbite.bifrostgaming.com/hll/foy/{mid}"
+    record = {**match(), "stats_link": link}
+    cache = {link + "/crcon": imported()[1]}
+    assert sources([record]) == {}
+    assert leaderboard([record], cache)["rows"][0]["kills"] == 12
+    assert leaderboard([record, {**record, "stats_link": link + "/crcon"}], cache)["imported"] == 0
+    assert leaderboard([match()], cache)["imported"] == 0
+    audit_matches([record], cache, {mid: 2772})
+
+
 def test_duplicate_links_not_counted_and_corrections_remove_old_totals():
     source, saved = imported(error="HTTP 503")
     assert leaderboard([match()], {source: saved})["stale"] == 1

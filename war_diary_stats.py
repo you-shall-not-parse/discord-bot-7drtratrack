@@ -77,11 +77,32 @@ async def fetch_export(session, source):
         return parse_export(json.loads(body), source)
 
 
-def sources(records):
+def archived_match_id(link):
+    """Identify a historical export locally. Never return a fetchable URL."""
+    parsed = urlparse(str(link or "").strip())
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not any(host == d or host.endswith("." + d) for d in ("bifrostgaming.com", "bifroststats.com")):
+        return None
+    match = re.fullmatch(r"/hll/[\w-]+/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})(?:/crcon)?/?",
+                         parsed.path, re.I)
+    return match[1].lower() if match else None
+
+
+def sources(records, *, cached_imports=None):
+    # Only the leaderboard supplies cached_imports. The network worker must
+    # continue to reject retired hosts, even if their exports are cached.
+    archived = {}
+    for url, saved in (cached_imports or {}).items():
+        if saved.get("updated_at") and saved.get("rows"):
+            mid = archived_match_id(url)
+            if mid and (mid not in archived or saved["updated_at"] > cached_imports[archived[mid]]["updated_at"]):
+                archived[mid] = url
     linked = {}
     for record in records:
         try:
-            source = source_url(record.get("stats_link"))
+            link = record.get("stats_link")
+            source = archived.get(archived_match_id(link)) if archived else None
+            source = source or source_url(link)
         except (ValueError, TypeError):
             continue
         linked.setdefault(source, []).append(record)
@@ -93,7 +114,7 @@ def clan_tag(name):
 
 
 def leaderboard(records, imports, known_ids=(), *, clan_only=True):
-    linked = sources(records)
+    linked = sources(records, cached_imports=imports)
     valid = [source for source, entries in linked.items() if len(entries) == 1 and imports.get(source, {}).get("updated_at")]
     ids = set(known_ids)
     for source in valid:

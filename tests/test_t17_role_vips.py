@@ -115,6 +115,15 @@ def test_malformed_roster_aborts_without_revoking(server):
     assert "id" in roles._read_grants()
 
 
+def test_read_only_coverage_report(capsys):
+    from deploy.check_7dr import audit_vips
+    audit_vips([{"user_id": 7, "t17_id": "A"}, {"user_id": 8}],
+               {"a": {"vip_expiration": "3000-01-01T00:00:00Z"}}, {"a": {"member_id": 7}})
+    report = capsys.readouterr().out
+    assert "Permanent and managed: 1" in report
+    assert "Unresolved T17: 1" in report
+
+
 def test_live_role_lookup_override_and_departure(server, tmp_path, monkeypatch):
     monkeypatch.setattr(clan_t17_lookup, "CLAN_T17_MAP_FILE", str(tmp_path / "mapping.json"))
     monkeypatch.setattr(index, "STATE_FILE", str(tmp_path / "index.json"))
