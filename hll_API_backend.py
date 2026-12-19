@@ -38,6 +38,9 @@ class HLLBackendClient(Protocol):
     async def resolve_player_id_by_name(self, player_name: str) -> str | None:
         ...
 
+    async def get_connected_player_count(self) -> int:
+        ...
+
     async def get_mapvote_game_state(self) -> dict[str, Any] | None:
         ...
 
@@ -246,6 +249,16 @@ class CRCONBackendClient:
         if isinstance(record, dict) and record.get("player_id"):
             return str(record["player_id"])
         return None
+
+    async def get_connected_player_count(self) -> int:
+        players = await self._call("get_players")
+        if isinstance(players, dict):
+            players = players.get("players")
+        if not isinstance(players, list) or any(
+            not isinstance(player, dict) or not player.get("player_id") for player in players
+        ):
+            raise HLLBackendError("Invalid CRCON player roster")
+        return len(players)
 
     async def get_mapvote_game_state(self) -> dict[str, Any]:
         state = await self._call("get_gamestate")

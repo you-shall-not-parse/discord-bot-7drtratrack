@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 from types import SimpleNamespace
 import json
 
+import discord
 from cogs import mapvote
 from cogs.event_map_requests import EventMapRequests, MidpointView
 from hll_API_backend import HLLBackendError
@@ -35,6 +36,7 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.cog._requests = {"1": self.request}
         self.cog._midpoint_options = AsyncMock(return_value=["TOWN CENTER", "TRAIN STATION"])
         self.backend = MagicMock()
+        self.backend.get_connected_player_count = AsyncMock(return_value=0)
         self.backend.get_mapvote_game_state = AsyncMock(return_value={
             "num_allied_players": 1, "num_axis_players": 0,
             "matchTimeRemainingSeconds": 3600,
@@ -226,7 +228,7 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
             second = await self.cog._apply_map_request(self.request)
         self.assertTrue(first["deferred"])
         self.assertTrue(second["deferred"])
-        self.assertIn("Waiting for players", first["message"])
+        self.assertIn("Queued", first["message"])
         self.backend.change_map.assert_not_awaited()
         self.backend.get_sector_options.assert_not_awaited()
         self.backend.set_sector_layout.assert_not_awaited()
@@ -272,8 +274,9 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_population_never_sends_map_or_layout(self):
         self.backend.get_mapvote_game_state.return_value = {}
-        with self.assertRaisesRegex(HLLBackendError, "determine"):
-            await self.cog._apply_map_request(self.request)
+        self.backend.get_connected_player_count.side_effect = HLLBackendError("offline")
+        result = await self.cog._apply_map_request(self.request)
+        self.assertTrue(result["deferred"])
         self.backend.change_map.assert_not_awaited()
         self.backend.set_sector_layout.assert_not_awaited()
 
@@ -490,17 +493,49 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["Players online (last checked)"], "1")
         self.assertIn("Server checked", fields)
 
-    async def test_empty_or_unknown_server_blocks_specified_midpoint_submission(self):
-        self.cog._get_channel = AsyncMock()
-        interaction = SimpleNamespace(followup=SimpleNamespace(send=AsyncMock()))
+    async def test_empty_or_unknown_midpoint_reaches_staff(self):
+        self.cog._request_lock = asyncio.Lock()
+        self.cog._approval_view = None
+        channel = SimpleNamespace(id=10, send=AsyncMock(return_value=SimpleNamespace(id=20)))
+        self.cog._get_channel = AsyncMock(return_value=channel)
+        interaction = SimpleNamespace(user=SimpleNamespace(id=123), channel_id=99, followup=SimpleNamespace(send=AsyncMock()))
         for state in ({"num_allied_players": 0, "num_axis_players": 0}, {}):
             with self.subTest(state=state):
+                self.cog._requests = {}
                 self.backend.get_mapvote_game_state.return_value = state
-                await self.cog.create_request(interaction, {**self.request, "server_label": "Public"})
-                self.cog._get_channel.assert_not_awaited()
+                if not state:
+                    self.backend.get_connected_player_count.side_effect = HLLBackendError("unavailable")
+                await self.cog.create_request(interaction, {**self.request, "server_label": "Public", "friendly_name": "Carentan"})
+                self.assertEqual(self.cog._requests["20"]["status"], "pending")
                 self.backend.change_map.assert_not_awaited()
                 self.backend.set_sector_layout.assert_not_awaited()
-                self.assertIn("at least one player", interaction.followup.send.call_args.args[0])
+
+    async def test_zero_team_counts_with_live_player_and_stale_objectives(self):
+        self.backend.get_mapvote_game_state.return_value = {"num_allied_players": 0, "num_axis_players": 0}
+        self.backend.get_connected_player_count.return_value = 1
+        self.backend.get_sector_options.side_effect = [live(midpoints=("OTHER",)), live(midpoints=("Town-Center",))]
+        with patch("cogs.event_map_requests.asyncio.sleep", new_callable=AsyncMock):
+            await self.cog._apply_map_request(self.request)
+        self.assertEqual(self.request["player_count"], 1)
+        self.backend.set_sector_layout.assert_awaited_once_with(
+            "carentan_warfare", ["RANDOM", "RANDOM", "Town-Center", "RANDOM", "RANDOM"]
+        )
+
+    async def test_deleted_approval_replaced_and_rekeyed_on_failure(self):
+        self.request.update(status="waiting_for_players", approval_message_id=1, approval_channel_id=10,
+                            requester_id=123, friendly_name="Carentan", created_at="2026-10-11T12:00:00+00:00")
+        self.cog._request_lock = asyncio.Lock()
+        self.cog._approval_view = MagicMock()
+        self.cog._notify_map_requester = AsyncMock()
+        self.cog._refresh_panel_embed = AsyncMock()
+        self.backend.set_sector_layout.side_effect = HLLBackendError("unavailable")
+        missing = discord.NotFound(MagicMock(status=404), {"code": 10008, "message": "Unknown Message"})
+        channel = SimpleNamespace(fetch_message=AsyncMock(side_effect=missing), send=AsyncMock(return_value=SimpleNamespace(id=32)))
+        self.cog._get_channel = AsyncMock(return_value=channel)
+        await self.cog._resume_deferred_map(self.request)
+        self.assertEqual(list(self.cog._requests), ["32"])
+        self.assertEqual(self.request["status"], "pending")
+        self.assertIs(channel.send.call_args.kwargs["view"], self.cog._approval_view)
 
     async def test_normal_map_request_on_empty_server_reaches_staff_with_zero_players(self):
         self.backend.get_mapvote_game_state.return_value = {

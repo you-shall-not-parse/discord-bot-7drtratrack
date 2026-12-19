@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+import unicodedata
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -674,10 +675,10 @@ class EventMapRequests(commands.Cog):
                 f"Use this panel to request a scouting map or temporary admin cam access on {servers}.\n\n"
                 "For a map request, choose the map, game mode, and time-of-day variant. "
                 "Public requests can also choose the midpoint (Sector 3); the other sectors are random. "
-                "A specified midpoint requires at least one player on the server before submitting. "
+                "You can request a midpoint on an empty server. Once approved, it waits for a player to join. "
                 "For admin cam, choose the server and how long you need access.\n\n"
                 + "Use **Show My T17 ID** to view your stored HLL T17 ID and profile links.\n\n"
-                "Every request requires staff approval. Approved maps change immediately, "
+                "Every request requires staff approval. Plain map changes run immediately on approval, "
                 "while approved admin cam requests receive temporary Spectator access."
             ),
         )
@@ -960,6 +961,18 @@ class EventMapRequests(commands.Cog):
                 ))
         return []
 
+    @staticmethod
+    def _match_midpoint(requested, choices):
+        def normalize(name):
+            text = unicodedata.normalize("NFKD", name.casefold())
+            return "".join(char for char in text if char.isalnum())
+
+        if requested in choices:
+            return requested
+        key = normalize(requested)
+        matches = [choice for choice in choices if key and normalize(choice) == key]
+        return matches[0] if len(matches) == 1 else None
+
     def waiting_map_target(self) -> str | None:
         for request in self._requests.values():
             if (isinstance(request, dict) and request.get("server_name") == PUBLIC_BACKEND_NAME
@@ -984,7 +997,7 @@ class EventMapRequests(commands.Cog):
             backend = self._backend(server_name)
             target = str(request["rcon_name"])
             midpoint = str(request.get("midpoint") or "")
-            if midpoint and midpoint not in await self._midpoint_options(request):
+            if midpoint and not self._match_midpoint(midpoint, await self._midpoint_options(request)):
                 raise HLLBackendError("The selected midpoint is not available for this map variant")
 
             voting = self.bot.get_cog("[API] MapVote")
@@ -1039,10 +1052,24 @@ class EventMapRequests(commands.Cog):
                 "The requested map is not running yet after automatic load checks. "
                 "The layout was not applied; retry approval when it has loaded."
             )
-        # The all-map catalogue is a union across variants. Validate against
-        # the live variant before issuing the layout mutation.
-        if midpoint not in self._sector_three_names(current) or len(current.get("sectors", [])) != 5:
-            raise HLLBackendError("The selected midpoint is not supported by the running map variant")
+        # CRCON can briefly return objectives for the previous variant after a flip.
+        for attempt in range(3):
+            if current["mapRconName"] != target:
+                raise HLLBackendError("Map changed while checking Sector 3")
+            choices = self._sector_three_names(current)
+            match = self._match_midpoint(midpoint, choices)
+            if match and len(current.get("sectors", [])) == 5:
+                midpoint = match
+                break
+            if attempt == 2:
+                raise HLLBackendError(
+                    f"Sector 3 {midpoint!r} unavailable on running map variant {target}. "
+                    f"Live choices: {', '.join(choices) or 'none'}"
+                )
+            await asyncio.sleep(3)
+            if not await self._server_has_players(backend, request):
+                return self._defer_midpoint()
+            current = await backend.get_sector_options()
         if voting:
             voting.expect_map_load(restart=True)
         result = await backend.set_sector_layout(target, ["RANDOM", "RANDOM", midpoint, "RANDOM", "RANDOM"])
@@ -1060,24 +1087,36 @@ class EventMapRequests(commands.Cog):
         return sum(counts)
 
     @classmethod
+    async def _population(cls, backend):
+        state = {}
+        try:
+            state = await backend.get_mapvote_game_state()
+            count = cls._player_count(state)
+            if count:
+                return count, state
+        except HLLBackendError:
+            LOGGER.warning("CRCON team counts unavailable, checking connected players")
+        try:
+            return await backend.get_connected_player_count(), state
+        except HLLBackendError:
+            LOGGER.warning("CRCON player roster unavailable, deferring midpoint")
+            return None, state
+
+    @classmethod
     async def _server_has_players(cls, backend, request=None) -> bool:
-        count = cls._player_count(await backend.get_mapvote_game_state())
+        count, _ = await cls._population(backend)
         if request is not None:
             request["player_count"] = count
             request["server_checked_at"] = int(time.time())
-        return count > 0
+        return count is not None and count > 0
 
     async def _server_snapshot(self, server_name: str) -> dict[str, Any]:
         backend = self._backend(server_name)
-        snapshot: dict[str, Any] = {"running_map": "Unknown", "player_count": None, "server_checked_at": int(time.time())}
-        try:
-            state = await backend.get_mapvote_game_state()
-            snapshot["player_count"] = self._player_count(state)
-            current = state.get("current_map")
-            if isinstance(current, dict) and current.get("id"):
-                snapshot["running_map"] = current["id"]
-        except HLLBackendError:
-            LOGGER.warning("Could not read request server population for %s", server_name, exc_info=True)
+        count, state = await self._population(backend)
+        snapshot = {"running_map": "Unknown", "player_count": count, "server_checked_at": int(time.time())}
+        current = (state or {}).get("current_map")
+        if isinstance(current, dict) and current.get("id"):
+            snapshot["running_map"] = current["id"]
         if server_name == PUBLIC_BACKEND_NAME:
             try:
                 snapshot["running_map"] = (await backend.get_sector_options())["mapRconName"]
@@ -1087,7 +1126,7 @@ class EventMapRequests(commands.Cog):
 
     @staticmethod
     def _defer_midpoint() -> dict[str, Any]:
-        return {"deferred": True, "message": "Waiting for players. The bot will check the running map before applying Sector 3."}
+        return {"deferred": True, "message": "Queued. The bot checks every 30 seconds and applies Sector 3 once it confirms a player is online and the map is ready."}
 
     async def _notify_map_requester(self, request, message: str) -> None:
         channel = await self._get_channel(int(request.get("request_channel_id") or REQUEST_CHANNEL_ID))
@@ -1120,12 +1159,24 @@ class EventMapRequests(commands.Cog):
         channel = await self._get_channel(int(request["approval_channel_id"]))
         if channel is not None:
             try:
-                message = await channel.fetch_message(int(request["approval_message_id"]))
-                await message.edit(
-                    embed=self._request_embed(request),
-                    view=self._approval_view if request["status"] == "pending" else None,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+                fields = {
+                    "embed": self._request_embed(request),
+                    "view": self._approval_view if request["status"] == "pending" else None,
+                    "allowed_mentions": discord.AllowedMentions.none(),
+                }
+                old_key = str(request["approval_message_id"])
+                try:
+                    message = await channel.fetch_message(int(old_key))
+                    await message.edit(**fields)
+                except discord.NotFound as exc:
+                    if exc.code != 10008:
+                        raise
+                    message = await channel.send(**fields)
+                    async with self._request_lock:
+                        self._requests.pop(old_key, None)
+                        request["approval_message_id"] = message.id
+                        self._requests[str(message.id)] = request
+                        atomic_json_dump(REQUEST_STATE_PATH, self._requests, indent=2, ensure_ascii=False)
             except discord.HTTPException:
                 LOGGER.exception("Could not update deferred map approval")
         await self._notify_map_requester(request, notice)
@@ -1263,15 +1314,6 @@ class EventMapRequests(commands.Cog):
                 await interaction.followup.send("Choose a valid midpoint for the selected map.", ephemeral=True)
                 return
         snapshot = await self._server_snapshot(server_name)
-        if midpoint and (snapshot["player_count"] is None or snapshot["player_count"] < 1):
-            message = (
-                "A specified midpoint requires at least one player on the server. "
-                "Join the server and wait until the bot registers a player, then submit your request again."
-                if snapshot["player_count"] == 0 else
-                "The bot could not verify the server player count. Please retry once it registers at least one player."
-            )
-            await interaction.followup.send(message, ephemeral=True)
-            return
         approval_channel = await self._get_channel(APPROVAL_CHANNEL_ID)
         if approval_channel is None:
             await interaction.followup.send(
@@ -1281,14 +1323,28 @@ class EventMapRequests(commands.Cog):
             return
 
         async with self._request_lock:
-            if any(
-                str(request.get("status")) in {"pending", "processing", "waiting_for_players"}
-                and int(request.get("requester_id") or 0) == interaction.user.id
-                and str(request.get("request_type") or "map") == "map"
-                and str(request.get("server_name") or PUBLIC_BACKEND_NAME) == server_name
-                for request in self._requests.values()
-                if isinstance(request, dict)
-            ):
+            for key, existing in list(self._requests.items()):
+                if not isinstance(existing, dict) or (
+                    existing.get("status") not in {"pending", "processing", "waiting_for_players"}
+                    or int(existing.get("requester_id") or 0) != interaction.user.id
+                    or existing.get("request_type", "map") != "map"
+                    or existing.get("server_name", PUBLIC_BACKEND_NAME) != server_name
+                ):
+                    continue
+                # Older versions left a pending record behind when staff deleted
+                # the approval post. Only a confirmed missing message frees it.
+                if (existing["status"] == "pending"
+                        and existing.get("approval_channel_id") == approval_channel.id
+                        and existing.get("approval_message_id")):
+                    try:
+                        await approval_channel.fetch_message(int(existing["approval_message_id"]))
+                    except discord.NotFound as exc:
+                        if exc.code == 10008:
+                            existing["status"] = "cancelled"
+                            existing["resolved_at"] = datetime.now(timezone.utc).isoformat()
+                            continue
+                    except discord.HTTPException:
+                        LOGGER.warning("Could not verify approval message %s", key)
                 await interaction.followup.send(
                     f"You already have a pending map request for **{server_label}**.",
                     ephemeral=True,

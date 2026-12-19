@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Back up the traintrackerserv applications. Run as root."""
+import argparse
 import datetime
 import fcntl
 import hashlib
@@ -59,6 +60,10 @@ def sqlite_file(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--without-liberation", action="store_true",
+                        help="Use on a host where the old Liberation stack is retired")
+    args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit('Run with sudo python3 /usr/local/sbin/backup-oci.py')
     os.umask(0o077)
@@ -71,9 +76,11 @@ def main():
             if not project.is_dir():
                 raise RuntimeError(f'Missing application directory: {project}')
 
+        names = ['crcon-live-postgres-1']
+        if not args.without_liberation:
+            names.append('liberationapp-postgres-1')
         containers = json.loads(subprocess.check_output([
-            'docker', 'inspect', 'crcon-live-postgres-1',
-            'liberationapp-postgres-1', 'crcon-live-supervisor_1-1'
+            'docker', 'inspect', *names, 'crcon-live-supervisor_1-1'
         ]))
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         archive = DESTINATION / f'backup-{stamp}.tar.gz'
@@ -85,7 +92,7 @@ def main():
             stage = Path(temporary)
             databases = stage / 'postgres'
             databases.mkdir()
-            for container in containers[:2]:
+            for container in containers[:-1]:
                 name = container['Name'].lstrip('/')
                 with (databases / f'{name}.dump').open('wb') as output:
                     run(['docker', 'exec', name, 'sh', '-ec',
@@ -96,7 +103,7 @@ def main():
                         stdin=source, stdout=subprocess.DEVNULL)
 
             # The scoreboard working databases live in a Docker named volume.
-            scoreboard_mount = next(mount for mount in containers[2]['Mounts']
+            scoreboard_mount = next(mount for mount in containers[-1]['Mounts']
                                     if mount['Destination'] == '/scoreboard_db')
             roots = PROJECTS + [Path(scoreboard_mount['Source'])]
             snapshots = []
@@ -150,7 +157,9 @@ def main():
             (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2))
 
             def include(entry):
-                if any(part in EXCLUDED for part in Path(entry.name).parts):
+                if (any(part in EXCLUDED for part in Path(entry.name).parts)
+                        or entry.name.endswith('.filepart')
+                        or re.fullmatch(r'backup-\d{8}T\d{6}Z\.tar\.gz(?:\.sha256)?', Path(entry.name).name)):
                     return None
                 original = Path('/') / entry.name
                 if entry.isfile() and (entry.name.endswith(('-wal', '-shm', '-journal'))

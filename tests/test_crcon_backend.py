@@ -152,3 +152,9 @@ def test_layout_aborts_if_layer_changes_before_write(client):
     with pytest.raises(HLLBackendError, match="Map changed"):
         asyncio.run(client.set_sector_layout("carentan_warfare", ["RANDOM"] * 5))
     client._request.assert_awaited_once_with("GET", "get_map", None)
+
+
+def test_connected_count_uses_crcon_live_roster(client):
+    client._request = AsyncMock(return_value=ok([{"player_id": "123"}]))
+    assert asyncio.run(client.get_connected_player_count()) == 1
+    client._request.assert_awaited_once_with("GET", "get_players", None)

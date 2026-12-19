@@ -2,6 +2,8 @@
 
 The 7DR process runs the Discord bot and Frontline dashboard together. CRCON, the League bot, the historic-stats site and Cloudflare Tunnel have separate installation and backup requirements.
 
+For the complete OCI to OVH move, follow [the OVH transfer guide](ovh-transfer.md). It preserves the installed service paths and covers CRCON and both bots.
+
 ## Install the application
 
 On Ubuntu 24.04, run the following from an administrator account. Use a private working directory owned by the service user because several cogs persist files relative to the project root.
@@ -36,7 +38,7 @@ sudo journalctl -u 7dr-bot -n 200 --no-pager
 curl --fail http://127.0.0.1:7020/api/health
 ```
 
-Configure the tunnel on the new host for Frontline on loopback port 7020. Historic stats uses a separate origin on 7010. Avoid directing traffic to the new connector until every origin assigned to it works there. Allow only one running instance per Discord token. For rollback, stop the new service, preserve any new writes, reconcile state, then restart the old service and restore the old tunnel route.
+Configure the tunnel on the new host for Frontline on loopback port 7020. CRCON serves stats on 8091 and the admin panel on 8090. Avoid directing traffic to the new connector until every origin assigned to it works there. Allow only one running instance per Discord token. For rollback, stop the new service, preserve any new writes, reconcile state, then restart the old service and restore the old tunnel route.
 
 ## League bot
 

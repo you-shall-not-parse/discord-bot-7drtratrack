@@ -39,6 +39,7 @@ async def check():
     warnings = []
     for label, fetch in [
         ("game state", client.get_mapvote_game_state),
+        ("connected players", client.get_connected_player_count),
         ("killfeed", client.get_killfeed_logs),
         ("VIPs", lambda: client._call("get_vip_ids")),
         ("admin roles", lambda: client._call("get_admin_ids")),
@@ -53,12 +54,14 @@ async def check():
         try:
             result = await fetch()
             if label == "game state":
-                int(result["num_allied_players"])
-                int(result["num_axis_players"])
+                team_count = int(result["num_allied_players"]) + int(result["num_axis_players"])
                 float(result["time_remaining"])
-                detail = result["current_map"]["id"]
+                detail = f"{result['current_map']['id']}, team count={team_count}"
+            elif label == "connected players":
+                detail = result
             elif label == "current map":
-                detail = result["mapRconName"]
+                choices = [item["name"] for item in result["sectors"][2]["objectives"]]
+                detail = f"{result['mapRconName']}, Sector 3={choices}"
             elif label == "next map":
                 detail = result["id"]
                 if not detail or str(detail).strip().casefold() in {"", "unknown"}:
