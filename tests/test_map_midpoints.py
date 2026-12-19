@@ -90,6 +90,21 @@ class MidpointApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["deferred"])
         self.backend.set_sector_layout.assert_not_awaited()
 
+    async def test_crcon_empty_during_load_resumes_with_layout_only(self):
+        self.backend.provider = "crcon"
+        online = {"num_allied_players": 1, "num_axis_players": 0}
+        empty = {"num_allied_players": 0, "num_axis_players": 0}
+        self.backend.get_mapvote_game_state.side_effect = [online, empty, online, online]
+        self.backend.get_sector_options.side_effect = [live("foy_warfare"), live(), live(), live()]
+        with patch("cogs.event_map_requests.asyncio.sleep", new_callable=AsyncMock):
+            first = await self.cog._apply_map_request(self.request)
+            self.assertTrue(first["deferred"])
+            await self.cog._apply_map_request(self.request)
+        self.backend.change_map.assert_awaited_once_with("carentan_warfare")
+        self.backend.set_sector_layout.assert_awaited_once_with(
+            "carentan_warfare", ["RANDOM", "RANDOM", "TOWN CENTER", "RANDOM", "RANDOM"]
+        )
+
     async def test_unknown_population_never_sends_map_or_layout(self):
         self.backend.get_mapvote_game_state.return_value = {}
         with self.assertRaisesRegex(HLLBackendError, "determine"):

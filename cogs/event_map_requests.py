@@ -826,9 +826,16 @@ class EventMapRequests(commands.Cog):
             if request.get("midpoint"):
                 embed.add_field(name="Midpoint (Sector 3)", value=str(request["midpoint"]), inline=True)
                 embed.add_field(
-                    name="Layout", value="Other sectors: RANDOM. At least one player is required to submit a specified midpoint. If the requested map is already running, the midpoint is applied immediately (one flip). Otherwise the map changes first, then the midpoint is applied after at least 90 seconds and confirmation that the map has loaded (two flips).",
+                    name="Layout",
+                    value="Sector 3 is fixed. The other four sectors are random. Applying the layout "
+                          "restarts the current match. If a map change is needed, the bot waits at "
+                          "least 90 seconds and checks the loaded map first.",
                     inline=False,
                 )
+                applied = request.get("applied_objectives")
+                if isinstance(applied, list) and len(applied) == 5:
+                    embed.add_field(name="Server response (sectors 1?5)",
+                                    value=" ? ".join(map(str, applied))[:1024], inline=False)
             embed.add_field(name="RCON name", value=f"`{request['rcon_name']}`", inline=False)
         if status in {"approved", "denied", "waiting_for_players"}:
             embed.add_field(
@@ -988,7 +995,12 @@ class EventMapRequests(commands.Cog):
             # This live read returns the exact variant, unlike friendly game-state names.
             current = await backend.get_sector_options()
             request["running_map"] = current["mapRconName"]
-            if current["mapRconName"] != target or request.get("map_queued_empty"):
+            crcon = getattr(backend, "provider", None) == "crcon"
+            if crcon:
+                request.pop("map_queued_empty", None)
+            waiting_for_load = crcon and bool(request.get("layout_not_before"))
+            needs_change = current["mapRconName"] != target and not waiting_for_load
+            if needs_change or request.get("map_queued_empty"):
                 await backend.change_map(target)
                 request.pop("map_queued_empty", None)
                 request["layout_not_before"] = time.time() + MAP_FLIP_DELAY_SECONDS
@@ -1018,6 +1030,7 @@ class EventMapRequests(commands.Cog):
                 current = await backend.get_sector_options()
             request["running_map"] = current["mapRconName"]
             if current["mapRconName"] != target:
+                request.pop("layout_not_before", None)
                 raise HLLBackendError(
                     "The requested map is not running yet after automatic load checks. "
                     "The layout was not applied; retry approval when it has loaded."
@@ -1078,6 +1091,8 @@ class EventMapRequests(commands.Cog):
         return snapshot
 
     async def _defer_midpoint(self, request, backend, target) -> dict[str, Any]:
+        if getattr(backend, "provider", None) == "crcon":
+            return {"deferred": True, "message": "Waiting for players. The bot will check the running map before applying Sector 3."}
         if not request.get("map_queued_empty"):
             await backend.change_map(target)
             request["map_queued_empty"] = True
@@ -1637,7 +1652,10 @@ class EventMapRequests(commands.Cog):
         elif str(request.get("request_type") or "map") == "admin_cam":
             action = "approved and temporary admin cam access was granted"
         elif request.get("status") == "waiting_for_players":
-            action = "approved; the map is queued and the midpoint will be applied automatically once a player joins"
+            if request.get("map_queued_empty"):
+                action = "approved; the map is queued and the midpoint will be applied automatically once a player joins"
+            else:
+                action = "approved and waiting for a player to join before applying the midpoint"
         elif request.get("midpoint"):
             action = "approved and the selected midpoint was applied"
         else:

@@ -84,7 +84,7 @@ def test_unknown_next_layer_and_disabled_shuffle(client):
 def test_map_and_sectors(client):
     layer = {"id": "foy_warfare", "game_mode": "warfare", "map": {
         "pretty_name": "Foy", "objectives": [["a", "b", "c"]] * 5}}
-    client._request = AsyncMock(side_effect=[ok([layer]), ok([layer]), ok(layer), ok(None)])
+    client._request = AsyncMock(side_effect=[ok([layer]), ok([layer]), ok(layer), ok(["a", "b", "b", "c", "a"])])
     assert asyncio.run(client.get_available_maps())[0]["mapRconName"] == "foy_warfare"
     sectors = asyncio.run(client.get_all_sector_options())[0]
     assert EventMapRequests._sector_three_names(sectors) == ["a", "b", "c"]
@@ -108,3 +108,24 @@ def test_status_and_server_scope(monkeypatch):
     assert EventMapRequests._player_count(state) == 44
     status = FrontlineWeb._normalise_server_status(state, "7DR")
     assert (status["map"], status["players"]) == ("Foy", 44)
+
+def test_rules_acknowledged_once_without_bifrost_count(client):
+    from cogs.broadcast_killfeed import BroadcastKillfeed, RollingFeed
+    cog = object.__new__(BroadcastKillfeed)
+    cog.rules_next_at = {}
+    cog.diagnostics = {}
+    feed = RollingFeed()
+    feed.rules_pending.append("VIP award")
+    feed.rules_expires_at = float("inf")
+    client._request = AsyncMock(return_value=ok(True))
+    asyncio.run(cog._send_rules("server_2", client, feed))
+    cog.rules_next_at.clear()
+    asyncio.run(cog._send_rules("server_2", client, feed))
+    client._request.assert_awaited_once_with("POST", "message_all_players", {"message": "VIP award"})
+    assert not feed.rules_pending
+
+
+def test_wrong_midpoint_is_reported(client):
+    client._request = AsyncMock(side_effect=[ok({"id": "foy"}), ok(["a", "b", "wrong", "d", "e"])])
+    with pytest.raises(HLLBackendError, match="Sector 3"):
+        asyncio.run(client.set_sector_layout("foy", ["RANDOM", "RANDOM", "target", "RANDOM", "RANDOM"]))

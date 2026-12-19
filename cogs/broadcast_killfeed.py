@@ -468,7 +468,11 @@ class BroadcastKillfeed(commands.Cog):
         self.rules_next_at[server] = time.monotonic() + 6
         try:
             result = await backend.send_mapvote_message_to_all(feed.rules_pending[0])
-            if result.get("playersNotified", 0) <= 0:
+            # CRCON MessageAllPlayers acknowledges the command with a boolean.
+            if result.get("_provider") == "crcon":
+                if result.get("result") is not True:
+                    raise HLLBackendError("CRCON did not acknowledge the rules message")
+            elif result.get("playersNotified", 0) <= 0:
                 self.diagnostics.setdefault(server, {})["rules_error"] = "Rules message reached no players; retry scheduled"
                 return
             feed.rules_pending.popleft()
@@ -685,7 +689,7 @@ class BroadcastKillfeed(commands.Cog):
                     feed.rules_pending = deque(messages)
                     feed.rules_expires_at = time.time() + MAX_EVENT_AGE_SECONDS
                     await self._send_rules(server, self._backend(server), feed)
-                    await interaction.followup.send("Challenge rules queued for this server via guildSendMessageToAll, one line every 6 seconds. This test grants no VIP. Check action:status for delivery errors.", ephemeral=True)
+                    await interaction.followup.send("Challenge rules queued for this server, one message every 6 seconds. This test grants no VIP. Check action:status for delivery errors.", ephemeral=True)
                     return
                 if action == "test":
                     message = "KILL FEED TEST | SoldierOne [M1 GARAND] EnemyPlayer | [TK] SoldierTwo [RIFLE] FriendlyPlayer"

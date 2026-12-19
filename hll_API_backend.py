@@ -462,7 +462,12 @@ class CRCONBackendClient:
             raise HLLBackendError("Map changed before layout could be applied")
         selected = await self._call("set_game_layout", {
             "objectives": [None if x == "RANDOM" else x for x in sectors]})
-        return {"success": True, "appliedObjectives": selected if isinstance(selected, list) else []}
+        if not isinstance(selected, list) or len(selected) != 5:
+            raise HLLBackendError("Layout sent. Check the in-game objectives before retrying because CRCON returned no sector list.")
+        if any(wanted != "RANDOM" and wanted != actual for wanted, actual in zip(sectors, selected)):
+            raise HLLBackendError(f"CRCON returned Sector 3 {selected[2]!r}, requested {sectors[2]!r}. Check the in-game map.")
+        logger.info("CRCON set_game_layout returned map=%s sector_3=%s", map_rcon_name, selected[2])
+        return {"success": True, "appliedObjectives": selected}
 
     async def add_guild_member(
         self,
