@@ -59,11 +59,10 @@ EXTENSIONS = (
     "cogs.rank_directory",
     "cogs.hll_maps",
     "cogs.officer_info",
-)
-
-DISABLED_EXTENSIONS = (
     "cogs.mapvote",
 )
+
+DISABLED_EXTENSIONS = ()
 
 
 def validate_runtime_configuration() -> None:

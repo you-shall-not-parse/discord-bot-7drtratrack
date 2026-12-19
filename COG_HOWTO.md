@@ -195,9 +195,9 @@ Overview: Runs the map voting workflow and persistent vote embed.
 
 Slash commands: `/mapvote_enable`, `/mapvote_disable`.
 
-How to use: Members vote through the existing map vote message or controls when the system is active.
+Members vote in <#1583904480204693595>. Voting closes two minutes before match end.
 
-Rules and notes: Use this as the main map voting route instead of mixing in random manual polls. The slash commands are staff controls for turning the system on or off, not member vote commands.
+Staff can enable or disable voting. A winner goes first in the CRCON rotation. The bot checks the next map after 60 seconds. No votes or disabling voting restores the six-map default rotation.
 
 ## `HLLInfLeaderboard.py`
 

@@ -21,7 +21,7 @@ load_dotenv()
 # --------------------------------------------------
 
 GUILD_ID = MAIN_GUILD_ID
-MAPVOTE_CHANNEL_ID = 1441751747935735878
+MAPVOTE_CHANNEL_ID = 1583904480204693595
 # Log destination can be a channel OR a thread
 MAPVOTE_LOG_CHANNEL_ID = 1489697143227945121
 
@@ -66,7 +66,7 @@ BROADCAST_SCHEDULE = {
         "delay_minutes": BROADCAST_START_DELAY_MINUTES,
         "message": (
             "Vote for the next map on discord.gg/7dr!\n"
-            "You can select one of up to 25 maps!\n\n"
+            "Choose your favourite from the voting menu!\n\n"
             "Join us now as a recruit or just join as a Blueberry to keep up to date with the latest news and map vote!"
         ),
     },
@@ -442,6 +442,8 @@ class MapVoteSelect(discord.ui.Select):
             )
 
         map_id = self.values[0]
+        if map_id not in self.state.options.values():
+            return await interaction.response.send_message("Please use the current vote menu.", ephemeral=True)
         display_name = None
         if isinstance(interaction.user, discord.Member):
             display_name = interaction.user.display_name
@@ -473,9 +475,11 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
         # Persisted data
         persisted = load_persistent_state()
-        self.saved_message_id: int | None = persisted.get("message_id")
-        self.saved_channel_id: int | None = persisted.get("channel_id")
-        self.mapvote_enabled: bool = persisted.get("mapvote_enabled", True)
+        # Activate once on migration. Respect later staff disables across restarts.
+        same_channel = persisted.get("channel_id") == MAPVOTE_CHANNEL_ID
+        self.saved_message_id = persisted.get("message_id") if same_channel else None
+        self.saved_channel_id = MAPVOTE_CHANNEL_ID
+        self.mapvote_enabled = persisted.get("mapvote_enabled", True) if same_channel else True
         self.last_processed_log_id: int | None = persisted.get("last_processed_log_id")
         # If previously stored small incremental IDs, reset to None so we don't skip timestamp_ms logs
         if self.last_processed_log_id and self.last_processed_log_id < 10_000_000_000:
@@ -718,15 +722,17 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # If we have an old message saved, delete it and clear state
+        if self.tick_task.is_running():
+            return
+        # Refresh only our own panel in the configured channel.
         try:
             if self.saved_channel_id and self.saved_message_id:
                 channel = self.bot.get_channel(self.saved_channel_id)
                 if isinstance(channel, discord.TextChannel):
                     try:
                         old_msg = await channel.fetch_message(self.saved_message_id)
-                        await old_msg.delete()
-                        print(f"[MapVote] Deleted old embed message {self.saved_message_id}")
+                        if old_msg.author.id == self.bot.user.id:
+                            await old_msg.delete()
                     except discord.NotFound:
                         pass
                     except Exception as e:
@@ -753,7 +759,7 @@ class MapVote(commands.Cog, name="[API] MapVote"):
             gs = await self.get_cached_gamestate(force=True)
             if gs and self.mapvote_enabled:
                 status = classify_status(gs, self.mapvote_enabled)
-                if status == "ACTIVE" and not self.state.active and gs.get("time_remaining", 0) > 0:
+                if status == "ACTIVE" and not self.state.active and gs.get("time_remaining", 0) > VOTE_END_OFFSET_SECONDS:
                     await self.start_vote(gs)
         except Exception as e:
             print(f"[MapVote] on_ready auto-start error: {e}")
@@ -821,7 +827,7 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         gs = await fetch_gamestate()
         if gs:
             status = classify_status(gs, self.mapvote_enabled)
-            if status == "ACTIVE" and gs.get("time_remaining", 0) > 0:
+            if status == "ACTIVE" and gs.get("time_remaining", 0) > VOTE_END_OFFSET_SECONDS:
                 if not self.state.active:
                     await self.start_vote(gs)
                     await interaction.followup.send(
@@ -1111,6 +1117,8 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
     async def start_vote(self, gs: dict):
         """Start a new vote for the given match."""
+        if gs.get("time_remaining", 0) <= VOTE_END_OFFSET_SECONDS:
+            return
         # Reset embed-only notices for new match
         self._embed_vote_notice = None
         self._embed_last_result = None
@@ -1123,6 +1131,9 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         random.shuffle(pool)
         pool = pool[:min(len(pool), OPTIONS_PER_VOTE, 25)]
         self.state.set_options({p: mid for p, mid in pool})
+        if self.vote_view is not None:
+            self.vote_view.stop()
+            self.vote_view = None
 
         # Refresh embed into ACTIVE mode (with dropdown)
         await self.ensure_embed("ACTIVE", gs)
@@ -1224,7 +1235,6 @@ class MapVote(commands.Cog, name="[API] MapVote"):
         # Status-based behaviour
         if status == "OFFLINE":
             await self.ensure_embed("OFFLINE", None)
-            self.state.active = False
             return
 
         if status == "DISABLED":
@@ -1242,11 +1252,11 @@ class MapVote(commands.Cog, name="[API] MapVote"):
             and self.mapvote_enabled
             and not self.state.active
             and gs
-            and gs.get("time_remaining", 0) > 0
+            and gs.get("time_remaining", 0) > VOTE_END_OFFSET_SECONDS
         ):
             current_map_id = gs.get("current_map_id")
             previous_map_id = self.state.match_map_id
-            if current_map_id and previous_map_id and current_map_id != previous_map_id:
+            if current_map_id and current_map_id != previous_map_id:
                 print(f"[MapVote] Map change detected without match-start log ({previous_map_id} -> {current_map_id})")
                 await self.start_vote(gs)
                 return

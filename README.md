@@ -186,9 +186,6 @@ in that channel. Pings default to off.
 - `rosterizer`
 - `rank_directory`
 - `hll_maps`
-
-Currently disabled in `main.py`:
-
 - `mapvote`
 
 ## Other Repo Content
