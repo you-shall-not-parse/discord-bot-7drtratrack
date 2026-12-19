@@ -188,3 +188,6 @@ cython_debug/
 backup-*.tar.gz*
 *.filepart
 oci-backups/
+*.rehearsal.pyz
+*.preflight.sql.gz
+7DR-HLL-only-*.zip
