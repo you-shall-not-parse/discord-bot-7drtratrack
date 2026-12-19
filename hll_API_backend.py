@@ -8,7 +8,7 @@ import os
 import time
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 import requests
 
@@ -20,6 +20,7 @@ from config.hll_API_config import (
 
 logger = logging.getLogger("HLLBackend")
 ADMIN_CAM_ROLE = "Spectator"
+PERMANENT_VIP = datetime(3000, 1, 1, tzinfo=timezone.utc)
 
 
 class HLLBackendError(RuntimeError):
@@ -30,6 +31,23 @@ class HLLBackendError(RuntimeError):
 
 class HLLBackendConfigError(HLLBackendError):
     pass
+
+
+def vip_expiry(vip: dict[str, Any]) -> datetime | None:
+    """CRCON v12.4 uses 3000-01-01 UTC for indefinite VIPs, or null without a DB record."""
+    if "vip_expiration" not in vip:
+        raise HLLBackendError("Missing CRCON VIP expiry field")
+    raw = vip["vip_expiration"]
+    if raw is None:
+        return None
+    try:
+        expires = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        expires = expires.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
+        raise HLLBackendError("Unrecognised VIP expiry, leaving unchanged") from exc
+    return None if expires >= PERMANENT_VIP else expires
 
 
 class HLLBackendClient(Protocol):
@@ -63,6 +81,15 @@ class HLLBackendClient(Protocol):
         ...
 
     async def grant_vip_until(self, player_id: str, player_name: str, expires_at: float) -> None:
+        ...
+
+    async def get_vips(self) -> dict[str, dict[str, Any]]:
+        ...
+
+    async def update_role_vip(
+        self, player_id: str, expected: dict[str, Any] | None, *,
+        grant_name: str | None, roster_current: Callable[[], bool],
+    ) -> None:
         ...
 
     async def get_available_maps(self) -> list[dict[str, Any]]:
@@ -168,28 +195,55 @@ class CRCONBackendClient:
             events.append({"action": action, "timestamp_ms": stamp, "data": data})
         return events
 
+    async def get_vips(self) -> dict[str, dict[str, Any]]:
+        rows = await self._call("get_vip_ids")
+        if not isinstance(rows, list):
+            raise HLLBackendError("Invalid CRCON VIP list")
+        indexed = {}
+        for row in rows:
+            key = str(row.get("player_id") or "").strip().casefold() if isinstance(row, dict) else ""
+            if not key or key in indexed:
+                raise HLLBackendError("Missing or duplicate CRCON VIP ID")
+            indexed[key] = row
+        return indexed
+
+    async def update_role_vip(
+        self, player_id: str, expected: dict[str, Any] | None, *,
+        grant_name: str | None, roster_current: Callable[[], bool],
+    ) -> None:
+        """Recheck under the reward lock before granting or removing a permanent role VIP."""
+        if not player_id.strip():
+            raise HLLBackendError("Invalid role VIP")
+        async with self._vip_lock:
+            current = (await self.get_vips()).get(player_id.strip().casefold())
+            if current != expected or not roster_current():
+                raise HLLBackendError("VIP or Discord role changed during sync, retrying on the next check")
+            if grant_name is None:
+                if not current or vip_expiry(current) is not None:
+                    raise HLLBackendError("Cannot revoke an absent or timed VIP")
+                result = await self._write("remove_vip", player_id=player_id)
+            else:
+                result = await self._write("add_vip", player_id=player_id, description=grant_name,
+                                           expiration=PERMANENT_VIP.isoformat())
+            if result["result"] is not True:
+                raise HLLBackendError("CRCON did not acknowledge the VIP change")
+            updated = (await self.get_vips()).get(player_id.strip().casefold())
+            if grant_name is None:
+                if updated is not None:
+                    raise HLLBackendError("CRCON has not confirmed VIP removal")
+            elif not updated or vip_expiry(updated) is not None:
+                raise HLLBackendError("CRCON has not confirmed permanent VIP")
+
     async def grant_vip_until(self, player_id: str, player_name: str, expires_at: float) -> None:
         if not player_id.strip() or not player_name.strip() or not math.isfinite(expires_at):
             raise HLLBackendError("Invalid VIP reward")
         if expires_at <= time.time():
             return
         async with self._vip_lock:
-            vips = await self._call("get_vip_ids")
-            if not isinstance(vips, list) or any(not isinstance(v, dict) or not v.get("player_id") for v in vips):
-                raise HLLBackendError("Invalid CRCON VIP list")
-            for vip in vips:
-                if str(vip["player_id"]) != player_id:
-                    continue
-                expiry = vip.get("vip_expiration")
-                if not expiry:
-                    return
-                try:
-                    current = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise HLLBackendError("Unrecognised VIP expiry, leaving unchanged") from exc
-                if current.tzinfo is None:
-                    current = current.replace(tzinfo=timezone.utc)
-                if current >= datetime.fromtimestamp(expires_at, timezone.utc):
+            vip = (await self.get_vips()).get(player_id.strip().casefold())
+            if vip:
+                current = vip_expiry(vip)
+                if current is None or current >= datetime.fromtimestamp(expires_at, timezone.utc):
                     return
             if expires_at > time.time():
                 await self._write("add_vip", player_id=player_id, description=player_name,

@@ -26,11 +26,18 @@ a populated match to check nonempty kill events.
 | Voting | Set full rotation and check the reported next map | Verify with shuffle and competing vote automation off. A mismatch is reported without forcing a map change. |
 | Map requests | Catalogue, objective rows, set_map only if needed for a midpoint, then set_game_layout | Test a supported warfare layer with players online. Verify Sector 3 and four random sectors. |
 | Spectator | Check game roles before adding or removing Spectator | Test a temporary grant and expiry. |
-| T17 | Local Discord role index continues | CRCON account fields stay unchanged. |
+| Basic Trained | Permanent VIP on Public, including existing matched VIPs | Check `t17_vip_sync` after startup. Correct missing or duplicate IDs with `/t17_overwrite`. |
 | Historical links | Old 7DR CRCON domains resolve to the new stats host | Replace retired UUID links with the correct CRCON game link. |
 
 Only Public is configured. Review any outstanding grants on retired servers
 separately. Avoid running two copies of the bot.
+
+The first sync takes over permanent VIPs for matched Basic Trained members and
+upgrades temporary VIPs. Removing the role or leaving Discord removes the
+managed permanent VIP, including any pre-existing permanent grant. Previous
+timed grants are not reinstated. Keep `data/t17_role_vips_state.json` with
+`data/clan_t17_map.json` when moving servers. Disable competing VIP automation
+before starting this version. The bot needs get_vip_ids, add_vip and remove_vip.
 
 ## Deployment
 

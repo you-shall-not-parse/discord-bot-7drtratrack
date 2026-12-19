@@ -330,6 +330,14 @@ How to use: Use the submission button in the War Diary forum to record results. 
 
 Rules and notes: Event review threads are created in channel `1116768642017796146`; the bot needs View Channel, Send Messages, Create Public Threads, Send Messages in Threads, and Read Message History there. `/transcript` only works within threads belonging to that channel. British and Canadians are recorded on the Allied side while preserving the exact **Played as** choice. Older saved matches are backfilled from their forum posts during export. Retired `7dr-stats.hlladmin.com` links are rewritten to `7drstats.hllfrontline.com`. Replace retired match links with the corresponding CRCON game URL. For a public CRCON `/games/{id}` link, the exporter inspects the corresponding match API and compares its Allied/Axis score with the recorded War Diary result. Clan-tagged player names are used as a fallback. A missing link, inaccessible match, unsupported stats provider, or inconclusive result leaves the side cells blank rather than guessing.
 
+## `t17_role_index.py`
+
+RatBot gives every Basic Trained member with a unique T17 ID permanent VIP on
+Public. It manages existing VIPs too. Leaving Discord or losing the role removes
+that permanent VIP. The bot checks at startup, after role and T17 changes, and
+every 15 minutes. Staff can correct missing or duplicated IDs with
+`/t17_overwrite`. Check the sync messages in <#1239548993751482438>.
+
 ## `t17lookup.py`
 
 Overview: Fixes or stores shared T17 IDs for members.

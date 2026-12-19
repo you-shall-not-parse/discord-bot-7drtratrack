@@ -12,6 +12,7 @@ from discord.ext import commands
 from state_io import atomic_json_dump
 
 from clan_t17_lookup import ClanT17Lookup
+from cogs.t17_role_vips import ROLE_NAME, sync_role_vips
 from config import MAIN_GUILD_ID
 from data_paths import data_path
 
@@ -22,9 +23,7 @@ STATE_FILE = data_path("t17_role_index_state.json")
 INDEX_FILENAME = "t17_member_index.html"
 INDEX_MESSAGE = "**T17 Member Index** — auto-updated HTML index"
 SYNC_DEBOUNCE_SECONDS = 2.0
-TRACKED_ROLE_NAMES = [
-    "Basic Trained",
-]
+VIP_SYNC_INTERVAL_SECONDS = 15 * 60
 
 
 class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
@@ -34,7 +33,10 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         self.lookup = ClanT17Lookup(logger=self.logger)
         self._sync_lock = asyncio.Lock()
         self._sync_task: asyncio.Task | None = None
-        self._started = False
+        self._sync_requested = asyncio.Event()
+        self._sync_reason = "ready"
+        self._last_rows = None
+        self._last_issues = ""
         self._state = self._load_state()
         self._pending_role_changes: dict[int, dict[str, str]] = {}
 
@@ -62,12 +64,8 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         self._state.pop("message_ids", None)
         self._save_state()
 
-    def _tracked_role_names(self) -> set[str]:
-        return set(TRACKED_ROLE_NAMES)
-
     def _member_tracked_roles(self, member: discord.Member) -> set[str]:
-        tracked = self._tracked_role_names()
-        return {role.name for role in member.roles if role.name in tracked}
+        return {role.name for role in member.roles if role.name == ROLE_NAME}
 
     def _build_role_rows(self, guild: discord.Guild, role_name: str, mapping: dict[str, Any]) -> list[dict[str, str]]:
         role = discord.utils.get(guild.roles, name=role_name)
@@ -210,22 +208,57 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         self.bot.dispatch("t17_index_updated")
         return message
 
-    async def _build_index_document(self, guild: discord.Guild) -> str:
-        role_rows: dict[str, list[dict[str, str]]] = {}
-        for role_name in TRACKED_ROLE_NAMES:
-            role = discord.utils.get(guild.roles, name=role_name)
-            mapping: dict[str, Any] = self.lookup.empty_mapping()
-            if role is not None and role.members:
-                _, mapping, _ = await self.lookup.resolve_members_for_role(role.members, role_name=role_name)
-            role_rows[role_name] = self._build_role_rows(guild, role_name, mapping)
+    async def _sync_roster(self, guild: discord.Guild):
+        roles = [r for r in guild.roles if r.name == ROLE_NAME]
+        if len(roles) != 1 or guild.unavailable:
+            raise RuntimeError("Basic Trained role missing, ambiguous or unavailable")
+        if not guild.chunked:
+            await guild.chunk(cache=True)
+        if not guild.chunked:
+            raise RuntimeError("Discord member list incomplete")
+        role = roles[0]
+        members = role.members
+        ids = {member.id for member in members}
 
-        return self._render_index_html(role_rows)
+        def roster_current() -> bool:
+            return (
+                self.bot.is_ready() and not guild.unavailable and guild.chunked
+                and self.bot.get_guild(GUILD_ID) is guild
+                and [r.id for r in guild.roles if r.name == ROLE_NAME] == [role.id]
+                and {m.id for m in role.members} == ids
+            )
+
+        targets, mapping, _ = await self.lookup.resolve_members_for_role(members, role_name=ROLE_NAME)
+        if not roster_current():
+            raise RuntimeError("Discord roster changed during T17 lookup")
+        rows = self._build_role_rows(guild, ROLE_NAME, mapping)
+        resolved = {target["member_id"]: str(target["t17_id"]).strip() for target in targets}
+        roster = {
+            m.id: (resolved.get(m.id, ""), self.lookup.cut_at_hash(m.display_name) or m.name)
+            for m in members
+        }
+        try:
+            results = await sync_role_vips(self.lookup.backend, role.id, roster, roster_current)
+        except Exception:
+            self.logger.exception("t17_vip_sync_failed")
+            # Continue publishing the Discord index during a CRCON outage.
+            return rows, {}, "CRCON VIP sync failed. Check the bot log. Automatic retry scheduled."
+
+        issues = [f"<@{mid}> — {detail}" for mid, (ok, detail) in results.items() if not ok]
+        summary = ""
+        if issues:
+            summary = f"Basic Trained VIP sync needs attention for {len(issues)} members.\n" + "\n".join(issues)
+        return rows, results, summary
+
     async def _post_role_change_results(
         self,
         changes: dict[int, dict[str, str]],
         results: dict[int, tuple[bool, str]],
+        issues: str = "",
     ) -> None:
-        if not changes:
+        if not issues:
+            self._last_issues = ""
+        if not changes and issues == self._last_issues:
             return
 
         channel = self.bot.get_channel(SYNC_NOTIFICATION_CHANNEL_ID)
@@ -245,10 +278,17 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
             )
             return
 
+        if issues and issues != self._last_issues:
+            try:
+                await channel.send(issues[:1950], allowed_mentions=discord.AllowedMentions.none())
+                self._last_issues = issues
+            except discord.HTTPException:
+                self.logger.exception("Failed to post Basic Trained VIP issues")
+
         for member_id, change in changes.items():
             action = change.get("action") or "changed"
             display_name = discord.utils.escape_markdown(change.get("display_name") or str(member_id))
-            success, detail = results.get(member_id, (False, "No index result was produced."))
+            success, detail = results.get(member_id, (False, "No VIP result was produced."))
             marker = "✅ SUCCESS" if success else "❌ FAIL"
             action_label = "added to" if action == "added" else "removed from"
             message = (
@@ -280,22 +320,24 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
             pending_changes = dict(self._pending_role_changes)
             self._pending_role_changes.clear()
             try:
-                document = await self._build_index_document(guild)
-                sync_results = {member_id: (True, "Discord role indexed locally.")
-                                for member_id in pending_changes}
+                rows, sync_results, issues = await self._sync_roster(guild)
+                for mid, change in pending_changes.items():
+                    if change["action"] == "removed" and (sync_results or not issues):
+                        sync_results.setdefault(mid, (True, "No linked permanent VIP required removal."))
             except asyncio.CancelledError:
                 self._pending_role_changes = pending_changes | self._pending_role_changes
                 raise
-            except Exception as exc:
-                failure_results = {
-                    member_id: (False, f"T17 index synchronization failed: {exc}")
-                    for member_id in pending_changes
-                }
-                await self._post_role_change_results(pending_changes, failure_results)
+            except Exception:
+                await self._post_role_change_results(
+                    pending_changes, {}, "Basic Trained roster unavailable. Check the bot log. Automatic retry scheduled.",
+                )
                 raise
 
-            await self._post_role_change_results(pending_changes, sync_results)
+            await self._post_role_change_results(pending_changes, sync_results, issues)
 
+            if reason == "periodic" and rows == self._last_rows:
+                return
+            document = self._render_index_html({ROLE_NAME: rows})
             message = await self._publish_index_html(document)
             if message is None:
                 self.logger.warning(
@@ -303,36 +345,41 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
                     INDEX_CHANNEL_ID,
                 )
                 return
+            self._last_rows = rows
             self.logger.info("t17_role_index_sync_complete reason=%s message_id=%s", reason, message.id)
 
-    async def _delayed_sync(self, *, reason: str, delay: float) -> None:
-        try:
-            if delay > 0:
-                await asyncio.sleep(delay)
-            await self._sync_index(reason=reason)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            self.logger.exception("T17 role index sync failed")
+    async def _sync_loop(self) -> None:
+        # Coalesce bursts without cancelling a CRCON write already in flight.
+        while True:
+            try:
+                await asyncio.wait_for(self._sync_requested.wait(), VIP_SYNC_INTERVAL_SECONDS)
+                if self._sync_reason != "ready":
+                    await asyncio.sleep(SYNC_DEBOUNCE_SECONDS)
+                reason = self._sync_reason
+                self._sync_requested.clear()
+            except asyncio.TimeoutError:
+                reason = "periodic"
+            try:
+                await self._sync_index(reason=reason)
+            except Exception:
+                self.logger.exception("T17 role index sync failed")
 
-    def _schedule_sync(self, *, reason: str, delay: float = SYNC_DEBOUNCE_SECONDS) -> None:
-        if self._sync_task and not self._sync_task.done():
-            self._sync_task.cancel()
-        self._sync_task = asyncio.create_task(self._delayed_sync(reason=reason, delay=delay))
+    def _schedule_sync(self, *, reason: str) -> None:
+        self._sync_reason = reason
+        self._sync_requested.set()
+        if self._sync_task is None or self._sync_task.done():
+            self._sync_task = asyncio.create_task(self._sync_loop())
 
     async def refresh_member_override(self, member: discord.Member) -> None:
         if member.guild.id != GUILD_ID:
             return
-        if "Basic Trained" not in self._member_tracked_roles(member):
+        if not self._member_tracked_roles(member):
             return
         await self._sync_index(reason="manual_override")
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        if self._started:
-            return
-        self._started = True
-        self._schedule_sync(reason="ready", delay=0.0)
+        self._schedule_sync(reason="ready")
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -346,6 +393,7 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         if member.guild.id != GUILD_ID:
             return
         if self._member_tracked_roles(member):
+            self._pending_role_changes[member.id] = {"action": "removed", "display_name": member.display_name}
             self._schedule_sync(reason="member_remove")
 
     @commands.Cog.listener()
@@ -362,12 +410,12 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         )
 
         if before_roles != after_roles:
-            if "Basic Trained" in after_roles - before_roles:
+            if ROLE_NAME in after_roles - before_roles:
                 self._pending_role_changes[after.id] = {
                     "action": "added",
                     "display_name": after.display_name,
                 }
-            elif "Basic Trained" in before_roles - after_roles:
+            elif ROLE_NAME in before_roles - after_roles:
                 self._pending_role_changes[after.id] = {
                     "action": "removed",
                     "display_name": after.display_name,
