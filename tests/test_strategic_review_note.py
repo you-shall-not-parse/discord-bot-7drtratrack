@@ -105,8 +105,8 @@ class StrategicReviewNoteTimeTests(unittest.TestCase):
 
     def test_slash_command_exposes_date_from_and_to_options(self) -> None:
         option_names = [
-            option["name"]
-            for option in StrategicReviewNote.strategic_review_note.to_dict()["options"]
+            option.display_name
+            for option in StrategicReviewNote.strategic_review_note.parameters
         ]
 
         self.assertEqual(option_names, ["title", "date", "from", "to"])

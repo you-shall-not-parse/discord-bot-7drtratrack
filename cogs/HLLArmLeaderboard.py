@@ -223,7 +223,7 @@ class HLLArmLeaderboard(commands.Cog):
         async with aiosqlite.connect(DB_FILE) as db:
             for stat in STATS_ARM:
                 if monthly:
-                    now = datetime.datetime.utcnow()
+                    now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
                     start_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
                     query = """
                     WITH bests AS (
@@ -293,7 +293,7 @@ class HLLArmLeaderboard(commands.Cog):
                 else:
                     embed.add_field(name=stat, value="No data yet", inline=False)
 
-        now_str = datetime.datetime.utcnow().strftime("%d/%m/%y %H:%M GMT")
+        now_str = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).strftime("%d/%m/%y %H:%M GMT")
         embed.set_footer(text=f"Last updated: {now_str}")
         return embed
 
@@ -323,7 +323,7 @@ class HLLArmLeaderboard(commands.Cog):
 
     # ---------- Pending proof helper ----------
     async def get_active_pending_proof(self, submitter_id: int):
-        now_iso = datetime.datetime.utcnow().isoformat()
+        now_iso = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()
         async with aiosqlite.connect(DB_FILE) as db:
             cur = await db.execute(
                 """
@@ -462,7 +462,7 @@ class HLLArmLeaderboard(commands.Cog):
 
                 # Overwrite existing rows for this crew+stat
                 await db.execute("DELETE FROM submissions_arm WHERE crew_key=? AND stat=?", (crew_key, stat))
-                now_iso = datetime.datetime.utcnow().isoformat()
+                now_iso = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()
                 # Use invoker as submitter_id for admin action
                 await db.execute(
                     "INSERT INTO submissions_arm(submitter_id, crew_key, stat, value, submitted_at, needs_proof, proof_verified) VALUES(?, ?, ?, ?, ?, 0, 1)",
@@ -515,7 +515,7 @@ class HLLArmLeaderboard(commands.Cog):
             return
 
         try:
-            now_iso = datetime.datetime.utcnow().isoformat()
+            now_iso = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()
             async with aiosqlite.connect(DB_FILE) as db:
                 cur = await db.execute(
                     """
@@ -556,7 +556,7 @@ class HLLArmLeaderboard(commands.Cog):
     async def proof_cleanup(self):
         try:
             async with aiosqlite.connect(DB_FILE) as db:
-                now_iso = datetime.datetime.utcnow().isoformat()
+                now_iso = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()
                 cur = await db.execute(
                     """
                     SELECT id, submitter_id, stat, value
@@ -615,7 +615,7 @@ class ArmSubmissionModal(Modal):
             try:
                 if deadline_iso:
                     deadline = datetime.datetime.fromisoformat(deadline_iso)
-                    secs = (deadline - datetime.datetime.utcnow()).total_seconds()
+                    secs = (deadline - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).total_seconds()
                     if secs > 0:
                         mins = math.ceil(secs / 60)
                         remaining_txt = f" (~{mins} minute(s) remaining)"
@@ -654,7 +654,7 @@ class ArmSubmissionModal(Modal):
                     INSERT INTO submissions_arm(submitter_id, crew_key, stat, value, submitted_at, needs_proof, proof_verified)
                     VALUES(?, ?, ?, ?, ?, 0, 1)
                     """,
-                    (self.submitter.id, self.crew_key, self.stat, value, datetime.datetime.utcnow().isoformat()),
+                    (self.submitter.id, self.crew_key, self.stat, value, datetime.datetime.now(datetime.UTC).replace(tzinfo=None).isoformat()),
                 )
                 submission_id = cur.lastrowid
                 await db.commit()
@@ -672,7 +672,7 @@ class ArmSubmissionModal(Modal):
         if submissions_channel:
             try:
                 if require_ss:
-                    deadline = datetime.datetime.utcnow() + datetime.timedelta(minutes=PROOF_TIMEOUT_MINUTES)
+                    deadline = datetime.datetime.now(datetime.UTC).replace(tzinfo=None) + datetime.timedelta(minutes=PROOF_TIMEOUT_MINUTES)
                     try:
                         async with aiosqlite.connect(DB_FILE) as db:
                             await db.execute(
@@ -732,7 +732,7 @@ class CrewUserSelect(UserSelect):
             try:
                 if deadline_iso:
                     deadline = datetime.datetime.fromisoformat(deadline_iso)
-                    secs = (deadline - datetime.datetime.utcnow()).total_seconds()
+                    secs = (deadline - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).total_seconds()
                     if secs > 0:
                         mins = math.ceil(secs / 60)
                         remaining_txt = f" (~{mins} minute(s) remaining)"
@@ -771,7 +771,7 @@ class ArmStatSelect(Select):
             try:
                 if deadline_iso:
                     deadline = datetime.datetime.fromisoformat(deadline_iso)
-                    secs = (deadline - datetime.datetime.utcnow()).total_seconds()
+                    secs = (deadline - datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).total_seconds()
                     if secs > 0:
                         mins = math.ceil(secs / 60)
                         remaining_txt = f" (~{mins} minute(s) remaining)"

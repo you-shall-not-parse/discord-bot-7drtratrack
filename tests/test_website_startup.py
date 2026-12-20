@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -40,3 +41,13 @@ def test_trainees_work_without_any_discord_channels():
     assert "Trainee" in tracker._render_html(TRACKS[0], rows)
     assert tracker.get_listeners() == []
     assert bot.mock_calls == []
+
+
+def test_trainee_sort_handles_missing_and_timezone_aware_join_dates():
+    roles = [SimpleNamespace(id=TRACKS[0].trainee_role_id)]
+    members = [
+        SimpleNamespace(id=i, display_name="Trainee", name="trainee", joined_at=joined, roles=roles)
+        for i, joined in enumerate((None, datetime(2020, 1, 1, tzinfo=timezone.utc), datetime(2021, 1, 1)))
+    ]
+    rows = MultiTraineeTracker(MagicMock())._collect_rows(SimpleNamespace(members=members), TRACKS[0])
+    assert [row["member_id"] for row in rows] == [1, 2, 0]

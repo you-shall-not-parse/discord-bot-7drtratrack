@@ -6,7 +6,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import timezone, date, datetime, time, timedelta
 from typing import Optional
 
 import discord
@@ -222,7 +222,7 @@ class RollCallCog(commands.Cog):
 
 	def _save_state(self) -> None:
 		try:
-			self._state["updated_at"] = datetime.utcnow().isoformat()
+			self._state["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 			atomic_json_dump(STATE_PATH, self._state, ensure_ascii=False)
 		except Exception:
 			logger.warning("Failed to save rollcall state.", exc_info=True)
@@ -266,8 +266,8 @@ class RollCallCog(commands.Cog):
 			return False
 		# We store UTC timestamps without tzinfo; treat as UTC.
 		if dt.tzinfo is not None:
-			dt = dt.astimezone(tz=None).replace(tzinfo=None)
-		return (datetime.utcnow() - dt) >= timedelta(hours=hours_f)
+			dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+		return (datetime.now(timezone.utc).replace(tzinfo=None) - dt) >= timedelta(hours=hours_f)
 
 	def _workbook_state(self) -> dict:
 		wb = self._state.setdefault("workbook", {})
@@ -322,7 +322,7 @@ class RollCallCog(commands.Cog):
 			state["message_id"] = msg.id
 			state["channel_id"] = channel.id
 			state["url"] = msg.attachments[0].url if msg.attachments else None
-			state["updated_at"] = datetime.utcnow().isoformat()
+			state["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 			return state["url"]
 		except Exception:
 			logger.warning("RollCall: failed uploading workbook", exc_info=True)
@@ -875,7 +875,7 @@ class RollCallCog(commands.Cog):
 		state["current_week"] = week_label
 		state["rollcall_message_id"] = msg.id
 		state["rollcall_channel_id"] = channel.id
-		state["last_sent_at"] = datetime.utcnow().isoformat()
+		state["last_sent_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 		# Post HTML + refresh embed to include latest HTML link
 		await self._update_outputs_for_cfg(guild, wb, cfg, week_label=week_label, reason=reason, update_html=True)
@@ -993,7 +993,7 @@ class RollCallCog(commands.Cog):
 		embed = discord.Embed(
 			title=cfg.title,
 			color=discord.Color.green(),
-			timestamp=datetime.utcnow(),
+			timestamp=datetime.now(timezone.utc),
 			description=(
 				f"**Week:** {week_label}\n"
 				f"**Roll call date:** {rollcall_d.strftime('%d/%m/%Y')}\n"
@@ -1219,7 +1219,7 @@ class RollCallCog(commands.Cog):
   <main class="page">
   <h1>{html.escape(cfg.title)}</h1>
 	  <p><strong>Flags:</strong> LEFT = left server; FORMER = former clan member</p>
-  <p>Last updated: {datetime.utcnow().strftime('%d/%m/%Y %H:%M UTC')}</p>
+  <p>Last updated: {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M UTC')}</p>
 	  <h2>Roll call</h2>
 	  <div class="table-scroll">
 	  <table>

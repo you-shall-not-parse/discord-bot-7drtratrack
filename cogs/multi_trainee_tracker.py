@@ -1,7 +1,7 @@
 import html
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import commands
@@ -65,7 +65,7 @@ class MultiTraineeTracker(commands.Cog):
         self.bot = bot
 
     def _collect_rows(self, guild: discord.Guild, cfg: TrackConfig) -> list[dict]:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         rows: list[dict] = []
 
         for member in guild.members:
@@ -73,6 +73,8 @@ class MultiTraineeTracker(commands.Cog):
                 continue
 
             join_date = member.joined_at or now
+            if join_date.tzinfo is None:
+                join_date = join_date.replace(tzinfo=timezone.utc)
             plus_14 = join_date + timedelta(days=14)
 
             checks = {}
@@ -142,7 +144,7 @@ class MultiTraineeTracker(commands.Cog):
 </head>
 <body>
   <h1>{html.escape(cfg.title)}</h1>
-  <p>Last updated: {datetime.utcnow().strftime('%d/%m/%Y %H:%M UTC')}</p>
+  <p>Last updated: {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M UTC')}</p>
   <table>
     <thead><tr>{head_html}</tr></thead>
     <tbody>{table_html}</tbody>

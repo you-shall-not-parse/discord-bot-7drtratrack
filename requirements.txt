@@ -1,20 +1,19 @@
-discord.py==2.3.2
-python-dotenv==1.2.3
+discord.py==2.7.1
+python-dotenv==1.2.4
 python-dateutil==2.9.0.post0
-pillow==12.3.0
-beautifulsoup4==4.13.4
+pillow==13.0.0
+beautifulsoup4==4.15.0
 requests==2.34.2
-urllib3==2.8.0
-openai==1.97.1
-apscheduler==3.11.2
-aiofiles==24.1.0
-pytz==2025.2
-aiosqlite==0.21.0
-aiohttp==3.14.3
-pypdf==6.16.2
-pdf2image==1.17.0
-pypdfium2==5.13.0
+urllib3==2.8.1
+apscheduler==3.11.3
+aiofiles==25.1.0
+pytz==2026.6
+aiosqlite==0.22.1
+aiohttp==3.14.5
+pypdf==7.4.2
+pdf2image==1.17.1
+pypdfium2==5.15.2
 openpyxl==3.1.5
-pandas==3.0.0
+pandas==3.1.2
 xlrd==2.0.2
-audioop-lts==0.2.2; python_version >= "3.13"
+audioop-lts==0.3.1; python_version >= "3.13"

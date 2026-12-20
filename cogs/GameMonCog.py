@@ -1258,7 +1258,7 @@ class GameMonCog(commands.Cog, name="GameMonCog"):
 
     async def _schedule_feed_post(self) -> None:
         async with self._feed_post_lock:
-            now = asyncio.get_event_loop().time()
+            now = asyncio.get_running_loop().time()
 
             def _schedule(delay: float):
                 if self._feed_post_task and not self._feed_post_task.done():
@@ -1301,7 +1301,7 @@ class GameMonCog(commands.Cog, name="GameMonCog"):
                             self.feed_state["messages"][str(msg.id)] = ctx
                             await self.save_json(FEED_STATE_FILE, self.feed_state)
                     finally:
-                        self._last_feed_post = asyncio.get_event_loop().time()
+                        self._last_feed_post = asyncio.get_running_loop().time()
                         self._feed_post_task = None
 
                         async with self._feed_post_lock:

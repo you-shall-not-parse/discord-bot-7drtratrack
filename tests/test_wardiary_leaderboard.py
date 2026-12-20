@@ -257,7 +257,7 @@ def test_new_slash_commands_register_and_stats_worker_stops_on_unload():
             with patch.object(WarDiaryCog, "_load_state", return_value={}):
                 cog = WarDiaryCog(bot)
             await bot.add_cog(cog)
-            serialized = {command.name: command.to_dict() for command in bot.tree.get_commands()}
+            serialized = {command.name: command.to_dict(bot.tree) for command in bot.tree.get_commands()}
             assert "wardiary_leaderboard" in serialized
             options = serialized["wardiary_edit"]["options"]
             assert {"entry", "stats_link", "clear_stats_link", "result", "played_as"}.issubset({option["name"] for option in options})

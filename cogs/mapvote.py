@@ -1170,7 +1170,7 @@ class MapVote(commands.Cog, name="[API] MapVote"):
 
             if msg is None:
                 # Creation cooldown: avoid rapid double-creates (e.g., overlapping ticks)
-                now_ts = asyncio.get_event_loop().time()
+                now_ts = asyncio.get_running_loop().time()
                 if self._last_create_ts and (now_ts - self._last_create_ts) < 5:
                     # Recently created; skip re-creating
                     return None

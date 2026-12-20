@@ -74,7 +74,7 @@ class ReactionRolePushTests(unittest.IsolatedAsyncioTestCase):
             bot.tree.add_command(command)
             registered = bot.tree.get_command("push_reaction_roles", guild=discord.Object(id=MAIN_GUILD_ID))
             self.assertIs(registered, command)
-            options = {option["name"]: option for option in registered.to_dict()["options"]}
+            options = {option["name"]: option for option in registered.to_dict(bot.tree)["options"]}
             self.assertEqual(set(options), {"category", "channel", "text", "mention_everyone"})
             self.assertFalse(options["text"]["required"])
             self.assertFalse(options["mention_everyone"]["required"])

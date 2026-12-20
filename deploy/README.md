@@ -6,16 +6,16 @@ For the complete OCI to OVH move, follow [the OVH transfer guide](ovh-transfer.m
 
 ## Install the application
 
-On Ubuntu 24.04, run the following from an administrator account. Use a private working directory owned by the service user because several cogs persist files relative to the project root.
+For a fresh Ubuntu 26.04 installation, run the following from an administrator account. Use a private working directory owned by the service user because several cogs persist files relative to the project root.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git python3.12 python3.12-venv ca-certificates
+sudo apt-get install -y git python3.14 python3.14-venv ca-certificates
 sudo adduser --system --group --home /opt/7dr-bot seven-dr
 sudo -u seven-dr git clone https://github.com/you-shall-not-parse/discord-bot-7drtratrack /opt/7dr-bot
 cd /opt/7dr-bot
 # Deploy the revision containing this guide before continuing.
-sudo -u seven-dr python3.12 -m venv .venv
+sudo -u seven-dr python3.14 -m venv .venv
 sudo -u seven-dr .venv/bin/python -m pip install -r requirements.txt
 sudo -u seven-dr .venv/bin/python -m pip check
 sudo install -m 0600 -o seven-dr -g seven-dr .env.example .env

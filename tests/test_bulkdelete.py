@@ -46,7 +46,7 @@ class BulkDeleteTimeTests(unittest.TestCase):
         self.assertIn("does not exist", error or "")
 
     def test_command_uses_date_from_and_to_options(self) -> None:
-        names = [option["name"] for option in BulkDelete.bulkdelete.to_dict()["options"]]
+        names = [option.display_name for option in BulkDelete.bulkdelete.parameters]
         self.assertEqual(names, ["date", "from", "to"])
 
 

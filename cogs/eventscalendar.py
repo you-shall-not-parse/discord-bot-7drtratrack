@@ -175,7 +175,7 @@ class EventDisplayCog(commands.Cog, name="EventDisplayCog"):
 
     def _save_notification_state(self) -> None:
         try:
-            self._notification_state["updated_at"] = datetime.utcnow().isoformat()
+            self._notification_state["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             atomic_json_dump(EVENTS_NOTIFICATION_STATE_PATH, self._notification_state, ensure_ascii=False)
         except Exception:
             logger.warning("Failed to persist event notification state.", exc_info=True)
@@ -704,7 +704,7 @@ class EventDisplayCog(commands.Cog, name="EventDisplayCog"):
                 file=discord.File(io.BytesIO(image_bytes), filename=EVENT_NOTIFICATION_FILENAME),
             )
             messages[channel_key] = message.id
-            state["created_at"] = datetime.utcnow().isoformat()
+            state["created_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
         except discord.Forbidden:
             logger.warning("Missing permission to send event notifications in channel %s", channel.id)
         except Exception:
@@ -796,7 +796,7 @@ class EventDisplayCog(commands.Cog, name="EventDisplayCog"):
                 "channel_id": EVENT_DISPLAY_CHANNEL_ID,
                 "message_id": self.display_message_id,
                 "message_ids": self.display_message_ids,
-                "updated_at": datetime.utcnow().isoformat(),
+                "updated_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             }
             atomic_json_dump(EVENTS_DISPLAY_STATE_PATH, state, ensure_ascii=False)
         except Exception:
@@ -1033,7 +1033,7 @@ class EventDisplayCog(commands.Cog, name="EventDisplayCog"):
 
         state = self._notification_state.get("events", {}).get(str(scheduled_event.id))
         if isinstance(state, dict):
-            state["deleted_at"] = datetime.utcnow().isoformat()
+            state["deleted_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
             self._save_notification_state()
 
         self._debounced_refresh()
@@ -1082,7 +1082,7 @@ class EventDisplayCog(commands.Cog, name="EventDisplayCog"):
                     "user_count": event.user_count,
                     "creator_id": event.creator_id,
                     "url": str(event.url),
-                    "last_updated": datetime.utcnow().isoformat()
+                    "last_updated": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                 }
                 existing_data[str(event.id)] = event_data
             

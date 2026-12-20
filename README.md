@@ -92,7 +92,7 @@ That keeps the bot process persistent without exposing secrets in the repository
 
 For a fresh Ubuntu VPS, follow [the migration and installation guide](deploy/README.md).
 
-Use Python 3.12 or newer, install the pinned dependencies, and set `DISCORD_BOT_TOKEN`.
+Use Python 3.14 in a fresh virtual environment, install the pinned dependencies, and set `DISCORD_BOT_TOKEN`.
 
 ```powershell
 python -m pip install -r requirements.txt
