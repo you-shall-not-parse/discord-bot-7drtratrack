@@ -27,7 +27,7 @@ a populated match to check nonempty kill events.
 | Map requests | Catalogue, objective rows, set_map only if needed for a midpoint, then set_game_layout | Test a supported warfare layer with players online. Verify Sector 3 and four random sectors. |
 | Spectator | Check game roles before adding or removing Spectator | Test a temporary grant and expiry. |
 | Basic Trained | Permanent VIP on Public, including existing matched VIPs | Check `t17_vip_sync` after startup. Correct missing or duplicate IDs with `/t17_overwrite`. |
-| Historical links | Old 7DR CRCON domains resolve to the new stats host | Replace retired UUID links with the correct CRCON game link. |
+| War Diary | Old 7DR CRCON domains resolve to the new stats host. Bifrost match links use a one-time public export. | Preserve the War Diary stats archive during migration. Check leaderboard import counts after startup. |
 
 Only Public is configured. Review any outstanding grants on retired servers
 separately. Avoid running two copies of the bot.

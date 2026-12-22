@@ -124,6 +124,29 @@ def test_read_only_coverage_report(capsys):
     assert "Unresolved T17: 1" in report
 
 
+def test_sync_issues_are_logged_and_only_role_changes_are_posted():
+    channel = Mock(send=AsyncMock())
+    bot = Mock(get_channel=Mock(return_value=channel))
+    cog = index.T17RoleIndex(bot)
+    cog.logger = Mock()
+    issues = "Basic Trained VIP sync needs attention"
+
+    async def run():
+        await cog._post_role_change_results({}, {}, issues)
+        await cog._post_role_change_results({}, {}, issues)
+        bot.get_channel.assert_not_called()
+        cog.logger.warning.assert_called_once_with("%s", issues)
+        await cog._post_role_change_results(
+            {7: {"action": "added", "display_name": "Player"}},
+            {7: (True, "VIP granted")}, issues + " again",
+        )
+        channel.send.assert_awaited_once()
+        assert "VIP granted" in channel.send.await_args.args[0]
+        assert issues not in channel.send.await_args.args[0]
+
+    asyncio.run(run())
+
+
 def test_live_role_lookup_override_and_departure(server, tmp_path, monkeypatch):
     monkeypatch.setattr(clan_t17_lookup, "CLAN_T17_MAP_FILE", str(tmp_path / "mapping.json"))
     monkeypatch.setattr(index, "STATE_FILE", str(tmp_path / "index.json"))

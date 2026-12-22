@@ -48,7 +48,7 @@ def test_parser_uses_raw_kills_and_validates_finished_correct_match():
             parse_export(payload, source)
 
 
-def test_links_normalize_crcon_legacy_and_reject_retired_exports():
+def test_links_normalize_crcon_legacy_and_reject_non_match_links():
     assert source_url("https://stats.example.com/games/10/charts") == source_url("https://stats.example.com/api/get_map_scoreboard?map_id=10")
     assert source_url("https://7dr-stats.hlladmin.com/games/10") == "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id=10"
     with pytest.raises(ValueError):
@@ -74,14 +74,17 @@ def test_leaderboard_clan_filter_stable_identity_ties_and_updated_name():
     assert len(leaderboard([match()], {source: saved}, known_ids={"two"})["rows"]) == 2
 
 
-def test_archived_exports_count_offline_only_and_never_twice():
+def test_bifrost_exports_backfill_and_never_count_twice():
     from war_diary_stats import sources
     from deploy.check_7dr import audit_matches
     mid = "543d32e8-5448-5013-9199-da2821df070b"
     link = f"https://frostbite.bifrostgaming.com/hll/foy/{mid}"
     record = {**match(), "stats_link": link}
     cache = {link + "/crcon": imported()[1]}
-    assert sources([record]) == {}
+    assert sources([record]) == {link + "/crcon": [record]}
+    alternate = {**record, "stats_link": f"https://bifroststats.com/hll/FOY/{mid}/crcon/?view=all"}
+    assert leaderboard([record, alternate], {})["duplicate_links"] == 2
+    assert leaderboard([alternate], cache)["imported"] == 1
     assert leaderboard([record], cache)["rows"][0]["kills"] == 12
     assert leaderboard([record, {**record, "stats_link": link + "/crcon"}], cache)["imported"] == 0
     assert leaderboard([match()], cache)["imported"] == 0
@@ -211,6 +214,47 @@ def test_slash_edit_requires_authorisation_and_passes_only_requested_fields():
     asyncio.run(run())
 
 
+def test_unreadable_archive_is_never_overwritten(tmp_path, monkeypatch):
+    path = tmp_path / "wardiary_stats_state.json"
+    path.write_text("{")
+    monkeypatch.setattr("cogs.wardiary.STATS_STATE_PATH", path)
+    monkeypatch.setattr(WarDiaryCog, "_load_state", lambda self: {"match_threads": [match()]})
+    cog = WarDiaryCog(SimpleNamespace())
+    with patch("war_diary_stats.fetch_export", new=AsyncMock()) as fetch:
+        asyncio.run(cog.import_match_stats())
+        fetch.assert_not_awaited()
+    assert path.read_text() == "{"
+
+
+def test_bifrost_worker_backfills_saved_match_and_keeps_it_offline(tmp_path, monkeypatch):
+    path = tmp_path / "wardiary_stats_state.json"
+    monkeypatch.setattr("cogs.wardiary.STATS_STATE_PATH", path)
+    mid = "543d32e8-5448-5013-9199-da2821df070b"
+    link = f"https://bifroststats.com/hll/PHL_L_1944_Warfare/{mid}"
+    source = link + "/crcon"
+    assert source_url(link + "?share=1") == source_url(source + "/") == source
+    rows = parse_export(export(identity=mid), source)
+    with pytest.raises(ValueError):
+        parse_export(export(identity=10), source)
+
+    async def run():
+        cog, _, _, _ = make_editor()
+        cog._get_match_records()[0]["stats_link"] = link
+        cog._stats_imports = {}
+        with patch("war_diary_stats.fetch_export", new=AsyncMock(return_value=rows)) as fetch:
+            await cog.import_match_stats()
+            assert fetch.await_args.args[1] == source
+            cog._stats_imports = json.loads(path.read_text())
+            cog._stats_imports[source]["attempted_at"] = "2020-01-01T00:00:00+00:00"
+            await cog.import_match_stats()
+            fetch.assert_awaited_once()
+        board = FrontlineWeb._war_diary_payload(cog)["kills_leaderboard"]
+        assert board["imported"] == 1
+        assert board["rows"][0]["kills"] == 12
+
+    asyncio.run(run())
+
+
 def test_import_worker_caches_success_and_preserves_last_success_after_failure():
     async def run():
         cog, _, _, _ = make_editor()
@@ -239,6 +283,38 @@ def test_slash_leaderboard_has_pagination_and_coverage():
         embed = interaction.response.send_message.call_args.kwargs["embed"]
         assert "12 kills" in embed.description and "1/1 matches imported" in embed.footer.text
     asyncio.run(run())
+
+
+def test_saved_matches_use_only_basic_trained_or_clan_tags(tmp_path, monkeypatch):
+    from config import MAIN_GUILD_ID
+
+    mapping = tmp_path / "clan_t17_map.json"
+    monkeypatch.setattr("clan_t17_lookup.CLAN_T17_MAP_FILE", str(mapping))
+    cog, _, _, _ = make_editor()
+    source, saved = imported()
+    saved["rows"] = [saved["rows"][0]] + [
+        dict(player_id=pid, name=pid, kills=5, deaths=1, seconds=60)
+        for pid in ("trained", "brigade", "both", "other", "guest")
+    ]
+    cog._stats_imports = {source: saved}
+    assert [r["player_id"] for r in cog.get_kills_leaderboard()["rows"]] == ["one"]
+
+    def member(pid, role, guild=MAIN_GUILD_ID):
+        return dict(t17_id=pid, role_name=role, guild_id=guild)
+
+    mapping.write_text(json.dumps({"resolved_members": {
+        "a": member("trained", "Basic Trained"),
+        "b": member("brigade", "131st Infantry Brigade"),
+        "c": member("both", "Basic Trained"),
+        "d": member("both", "131st Infantry Brigade"),
+        "e": member("other", "Basic Trained", MAIN_GUILD_ID + 1),
+        "f": member("guest", "Guest"),
+    }}))
+    board = cog.get_kills_leaderboard()
+    assert {r["player_id"]: r["kills"] for r in board["rows"]} == {
+        "one": 12, "trained": 5, "both": 5,
+    }
+    assert FrontlineWeb._war_diary_payload(cog)["kills_leaderboard"] == board
 
 
 def test_website_war_diary_includes_the_same_cached_leaderboard():

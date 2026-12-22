@@ -791,8 +791,12 @@ class WarDiaryCog(commands.Cog):
 			with open(STATS_STATE_PATH, encoding="utf-8") as handle:
 				self._stats_imports = json.load(handle)
 			if not isinstance(self._stats_imports, dict):
-				self._stats_imports = {}
+				raise ValueError("Expected a War Diary stats archive")
+		except FileNotFoundError:
+			self._stats_imports = {}
 		except (OSError, ValueError):
+			log.exception("Cannot read %s. Restore the archive and reload War Diary to resume imports.", STATS_STATE_PATH)
+			self._stats_archive_unreadable = True
 			self._stats_imports = {}
 
 	def _load_state(self) -> dict[str, Any]:
@@ -1321,9 +1325,11 @@ class WarDiaryCog(commands.Cog):
 
 	@tasks.loop(minutes=5)
 	async def import_match_stats(self) -> None:
+		if getattr(self, "_stats_archive_unreadable", False):
+			return
 		import aiohttp
 		import ssl
-		from war_diary_stats import PublicResolver, fetch_export, sources
+		from war_diary_stats import PublicResolver, archived_match_id, fetch_export, sources
 		try:
 			async with self._match_lock:
 				changed = False
@@ -1331,7 +1337,7 @@ class WarDiaryCog(commands.Cog):
 					changed = await self._hydrate_export_record(record) or changed
 				if changed:
 					self._save_state()
-				linked = sources(self._get_match_records())
+				linked = sources(self._get_match_records(), cached_imports=self._stats_imports)
 			tls = ssl.create_default_context()
 			tls.set_alpn_protocols(["http/1.1"])
 			tls.post_handshake_auth = True
@@ -1344,6 +1350,8 @@ class WarDiaryCog(commands.Cog):
 					if len(records) != 1:
 						continue
 					previous = self._stats_imports.get(source, {})
+					if archived_match_id(source) and previous.get("updated_at") and previous.get("rows"):
+						continue
 					try:
 						age = (_utcnow() - datetime.fromisoformat(previous["attempted_at"])).total_seconds()
 						if age < (900 if previous.get("error") else 86400):
@@ -1353,11 +1361,12 @@ class WarDiaryCog(commands.Cog):
 					now = _utcnow().isoformat()
 					try:
 						rows = await fetch_export(session, source)
-						self._stats_imports[source] = {"rows": rows, "updated_at": now, "attempted_at": now, "error": None}
+						updated = {"rows": rows, "updated_at": now, "attempted_at": now, "error": None}
 					except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError) as exc:
-						self._stats_imports[source] = {**previous, "attempted_at": now, "error": str(exc)[:200]}
+						updated = {**previous, "attempted_at": now, "error": str(exc)[:200]}
 						log.warning("War Diary stats import failed for %s: %s", source, exc)
-					atomic_json_dump(STATS_STATE_PATH, self._stats_imports)
+					atomic_json_dump(STATS_STATE_PATH, {**self._stats_imports, source: updated})
+					self._stats_imports[source] = updated
 		except Exception:
 			log.exception("War Diary stats refresh failed; will retry")
 
@@ -1367,6 +1376,7 @@ class WarDiaryCog(commands.Cog):
 
 	def get_kills_leaderboard(self) -> dict[str, Any]:
 		from clan_t17_lookup import CLAN_T17_MAP_FILE
+		from cogs.t17_role_vips import ROLE_NAME as BASIC_TRAINED_ROLE
 		from config import MAIN_GUILD_ID
 		from war_diary_stats import leaderboard
 		known_ids = set()
@@ -1374,8 +1384,11 @@ class WarDiaryCog(commands.Cog):
 			with open(CLAN_T17_MAP_FILE, encoding="utf-8") as handle:
 				mapping = json.load(handle)
 			for member in mapping.get("resolved_members", {}).values():
-				if member.get("guild_id") == MAIN_GUILD_ID and member.get("role_name") == "131st Infantry Brigade" and member.get("t17_id"):
-					known_ids.add(str(member["t17_id"]))
+				if not isinstance(member, dict) or member.get("guild_id") != MAIN_GUILD_ID:
+					continue
+				player_id = str(member.get("t17_id") or "").strip()
+				if player_id and member.get("role_name") == BASIC_TRAINED_ROLE:
+					known_ids.add(player_id)
 		except (OSError, ValueError, AttributeError):
 			pass
 		return leaderboard(self._get_match_records(), getattr(self, "_stats_imports", {}), known_ids)

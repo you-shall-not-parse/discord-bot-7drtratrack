@@ -256,9 +256,10 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
         results: dict[int, tuple[bool, str]],
         issues: str = "",
     ) -> None:
-        if not issues:
-            self._last_issues = ""
-        if not changes and issues == self._last_issues:
+        if issues and issues != self._last_issues:
+            self.logger.warning("%s", issues)
+        self._last_issues = issues
+        if not changes:
             return
 
         channel = self.bot.get_channel(SYNC_NOTIFICATION_CHANNEL_ID)
@@ -277,13 +278,6 @@ class T17RoleIndex(commands.Cog, name="[API] T17RoleIndex"):
                 SYNC_NOTIFICATION_CHANNEL_ID,
             )
             return
-
-        if issues and issues != self._last_issues:
-            try:
-                await channel.send(issues[:1950], allowed_mentions=discord.AllowedMentions.none())
-                self._last_issues = issues
-            except discord.HTTPException:
-                self.logger.exception("Failed to post Basic Trained VIP issues")
 
         for member_id, change in changes.items():
             action = change.get("action") or "changed"

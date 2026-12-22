@@ -22,6 +22,12 @@ def source_url(link):
         address = None
     if address is not None and not address.is_global:
         raise ValueError("Stats host must be public")
+    mid = archived_match_id(canonical)
+    if mid:
+        if parsed.port not in (None, 443) or parsed.params:
+            raise ValueError("Unsupported Bifrost match URL")
+        slug = parsed.path.split("/")[2]
+        return f"https://{host.rstrip('.')}/hll/{slug}/{mid}/crcon"
     api = WarDiaryCog._crcon_match_api_url(canonical)
     if not api:
         raise ValueError("Use a specific completed match stats link")
@@ -44,7 +50,7 @@ def parse_export(payload, source):
         raise ValueError("Invalid match result")
     parsed = urlparse(source)
     expected = parse_qs(parsed.query).get("map_id", [parsed.path.split("/")[-2]])[0]
-    if str(result.get("id")) != expected or not result.get("end"):
+    if str(result.get("id")).lower() != expected.lower() or not result.get("end"):
         raise ValueError("Wrong match or match has not ended")
     players = result.get("player_stats")
     if not isinstance(players, list) or not players:
@@ -78,19 +84,18 @@ async def fetch_export(session, source):
 
 
 def archived_match_id(link):
-    """Identify a historical export locally. Never return a fetchable URL."""
+    """Identify the same Bifrost match across hosts, map slugs and export links."""
+    from config.hll_API_config import bifrost_stats_host
     parsed = urlparse(str(link or "").strip())
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if not any(host == d or host.endswith("." + d) for d in ("bifrostgaming.com", "bifroststats.com")):
+    if not bifrost_stats_host(parsed.hostname or ""):
         return None
     match = re.fullmatch(r"/hll/[\w-]+/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})(?:/crcon)?/?",
-                         parsed.path, re.I)
+                         parsed.path, re.I | re.ASCII)
     return match[1].lower() if match else None
 
 
 def sources(records, *, cached_imports=None):
-    # Only the leaderboard supplies cached_imports. The network worker must
-    # continue to reject retired hosts, even if their exports are cached.
+    # Prefer an existing archive even if the original host has since disappeared.
     archived = {}
     for url, saved in (cached_imports or {}).items():
         if saved.get("updated_at") and saved.get("rows"):
@@ -101,8 +106,10 @@ def sources(records, *, cached_imports=None):
     for record in records:
         try:
             link = record.get("stats_link")
-            source = archived.get(archived_match_id(link)) if archived else None
-            source = source or source_url(link)
+            mid = archived_match_id(link)
+            source = archived.get(mid) or source_url(link)
+            if mid:
+                archived.setdefault(mid, source)
         except (ValueError, TypeError):
             continue
         linked.setdefault(source, []).append(record)
