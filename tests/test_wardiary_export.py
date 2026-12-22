@@ -32,6 +32,10 @@ class WarDiaryExportTests(unittest.TestCase):
         self.assertEqual(set(WAR_DIARY_MIDPOINTS), named_maps)
         self.assertTrue(all(len(midpoints) == 3 for midpoints in WAR_DIARY_MIDPOINTS.values()))
 
+    def test_purple_heart_lane_midpoints(self) -> None:
+        self.assertEqual(WAR_DIARY_MIDPOINTS["Purple Heart Lane"],
+                         ("GROULT PILLBOX", "CARENTAN CAUSEWAY", "FLAK POSITION"))
+
     def test_submission_view_updates_midpoints_for_selected_map(self) -> None:
         midpoint_select = MidpointSelect()
         midpoint_select.set_map("Carentan", "TOWN CENTER")
@@ -115,6 +119,15 @@ class WarDiaryExportTests(unittest.TestCase):
             _transcript_filename("Event Review 7DR Vs CROWS / Carentan"),
             "Event-Review-7DR-Vs-CROWS-Carentan-transcript.txt",
         )
+
+    def test_bifrost_links_can_be_shared_without_polling(self) -> None:
+        for link in (
+            "https://frostbite.bifrostgaming.com/hll/foy/543d32e8-5448-5013-9199-da2821df070b/crcon",
+            "https://bifroststats.com/games/10",
+        ):
+            self.assertEqual(_normalize_stats_link(link), link)
+            self.assertEqual(_display_stats_link(link), link)
+            self.assertIsNone(WarDiaryCog._crcon_match_api_url(link))
 
     def test_builds_crcon_api_url_from_game_link(self) -> None:
         self.assertEqual(

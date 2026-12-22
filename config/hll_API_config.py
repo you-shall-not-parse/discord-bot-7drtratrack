@@ -48,8 +48,13 @@ def configured_servers(options: dict[str, str]) -> dict[str, str]:
     return {name: label for name, label in options.items() if name in HLL_BACKEND_SERVERS}
 
 
+def bifrost_stats_host(host: str) -> bool:
+    host = host.casefold().rstrip(".")
+    return any(host == domain or host.endswith("." + domain)
+               for domain in ("bifrostgaming.com", "bifroststats.com"))
+
+
 def retired_stats_host(host: str) -> bool:
     """Prevent saved raid and War Diary links from polling retired services."""
     host = host.casefold().rstrip(".")
-    return any(host == domain or host.endswith("." + domain)
-               for domain in ("bifrostgaming.com", "bifroststats.com", "rmcevents-stats.hlladmin.com"))
+    return bifrost_stats_host(host) or host == "rmcevents-stats.hlladmin.com" or host.endswith(".rmcevents-stats.hlladmin.com")

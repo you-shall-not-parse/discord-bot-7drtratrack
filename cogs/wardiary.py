@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from state_io import atomic_json_dump
 
 from config.common import CLAN_NAMES_PATH, SCOREBOARD_FONT_PATH
-from config.hll_API_config import retired_stats_host
+from config.hll_API_config import bifrost_stats_host, retired_stats_host
 from data_paths import data_path
 
 
@@ -145,7 +145,7 @@ WAR_DIARY_MIDPOINTS: dict[str, tuple[str, str, str]] = {
 	"Remagen": ("ST. SEVERIN CHAPEL", "LUDENDORFF BRIDGE", "BAUERNHOF AM RHEIN"),
 	"Omaha Beach": ("WEST VIERVILLE", "VIERVILLE SUR MER", "GARRISON BATTERY"),
 	"Kharkov": ("WATER MILL", "ST MARY", "DISTILLERY"),
-	"Purple Heart Lane": ("DEAD MAN'S CORNER", "GROULT PILLBOX", "INGOUF CROSSROADS"),
+	"Purple Heart Lane": ("GROULT PILLBOX", "CARENTAN CAUSEWAY", "FLAK POSITION"),
 	"Tobruk": ("DESERT RAT CAVES", "CHURCH GROUNDS", "ADMIRALTY HOUSE"),
 	"Stalingrad": ("TRAIN STATION", "CARRIAGE DEPOT", "RAILWAY CROSSING"),
 }
@@ -194,7 +194,7 @@ def _canonical_stats_link(text: str) -> Optional[str]:
 		raise ValueError("Stats link must start with http:// or https://")
 
 	hostname = parsed.hostname.casefold()
-	if retired_stats_host(hostname):
+	if retired_stats_host(hostname) and not bifrost_stats_host(hostname):
 		raise ValueError("Use the completed match link from the current CRCON scoreboard")
 	legacy_base_url = LEGACY_STATS_BASE_URLS.get(hostname)
 	if legacy_base_url:
@@ -977,6 +977,9 @@ class WarDiaryCog(commands.Cog):
 		if parsed.scheme not in ("http", "https") or not parsed.hostname:
 			return None
 
+		# Bifrost links can be shared in the diary without polling retired services.
+		if retired_stats_host(parsed.hostname):
+			return None
 		path = parsed.path or ""
 		api_match = re.search(r"(?i)(.*?)/api/get_map_scoreboard/?$", path)
 		if api_match:
