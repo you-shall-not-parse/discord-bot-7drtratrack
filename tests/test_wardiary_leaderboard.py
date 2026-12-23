@@ -101,7 +101,7 @@ def test_bifrost_exports_backfill_and_never_count_twice():
     link = f"https://frostbite.bifrostgaming.com/hll/foy/{mid}"
     record = {**match(), "stats_link": link}
     cache = {link + "/crcon": imported()[1]}
-    assert sources([record]) == {link + "/crcon": [record]}
+    assert sources([record]) == {f"https://bifroststats.com/hll/foy/{mid}/crcon": [record]}
     alternate = {**record, "stats_link": f"https://bifroststats.com/hll/FOY/{mid}/crcon/?view=all"}
     assert leaderboard([record, alternate], {})["duplicate_links"] == 2
     assert leaderboard([alternate], cache)["imported"] == 1
@@ -244,6 +244,57 @@ def test_unreadable_archive_is_never_overwritten(tmp_path, monkeypatch):
         asyncio.run(cog.import_match_stats())
         fetch.assert_not_awaited()
     assert path.read_text() == "{"
+
+
+def test_migrated_games_share_cache_and_duplicate_detection():
+    from war_diary_stats import MIGRATED_GAMES, sources
+
+    assert len(set(MIGRATED_GAMES.values())) == len(MIGRATED_GAMES) == 15
+    for mid, game in MIGRATED_GAMES.items():
+        legacy = f"https://frostbite.bifrostgaming.com/hll/foy/{mid}"
+        direct = f"https://7drstats.hllfrontline.com/games/{game}"
+        assert source_url(legacy) == source_url(direct)
+        old = {**match(), "stats_link": legacy}
+        new = {**match(), "stats_link": direct}
+        cache = {legacy + "/crcon": imported()[1]}
+        assert sources([new], cached_imports=cache) == {legacy + "/crcon": [new]}
+        assert leaderboard([new], cache)["imported"] == 1
+        assert leaderboard([old], {source_url(direct): imported()[1]})["imported"] == 1
+        for records in ([old, new], [new, old]):
+            board = leaderboard(records, cache)
+            assert board["duplicate_links"] == 2 and not board["rows"]
+
+
+@pytest.mark.parametrize("mid, target", [
+    ("4460b888-bcc1-544b-97f5-fe7c7dfd224b", "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id=2812"),
+    ("0f077599-da55-59e5-baaf-f02bda4f39f4", "https://bifroststats.com/hll/carentan_warfare/0f077599-da55-59e5-baaf-f02bda4f39f4/crcon"),
+])
+def test_redirected_archive_retries_immediately_then_preserves_totals(mid, target):
+    from cogs.wardiary import _utcnow
+
+    async def run():
+        cog, _, _, _ = make_editor()
+        link = f"https://frostbite.bifrostgaming.com/hll/carentan_warfare/{mid}"
+        cog._get_match_records()[0]["stats_link"] = link
+        source = link + "/crcon"
+        old = dict(player_id="one", name="[7DR] Rat", kills=12, deaths=3, seconds=600, combat=15)
+        now = _utcnow().isoformat()
+        cog._stats_imports = {source: dict(rows=[old], updated_at=now, attempted_at=now,
+                                         score_attempted=True, error="Stats server returned HTTP 301")}
+        recovered = [dict(player_id="ONE", kills=99, combat=100, offense=0, defense=80, support=12)]
+        with patch("war_diary_stats.fetch_export", new=AsyncMock(side_effect=[ValueError("offline"), recovered])) as fetch, patch("cogs.wardiary.atomic_json_dump"):
+            await cog.import_match_stats()
+            await cog.import_match_stats()
+            fetch.assert_awaited_once()
+            assert fetch.await_args.args[1] == target
+            assert cog._stats_imports[source]["rows"] == [old]
+            cog._stats_imports[source]["attempted_at"] = "2020-01-01T00:00:00+00:00"
+            await cog.import_match_stats()
+            assert fetch.await_count == 2
+            assert cog._stats_imports[source]["rows"] == [{**old, "offense": 0, "defense": 80, "support": 12}]
+            assert cog._stats_imports[source]["error"] is None
+
+    asyncio.run(run())
 
 
 def test_bifrost_worker_backfills_saved_match_and_keeps_it_offline(tmp_path, monkeypatch):

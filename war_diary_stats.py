@@ -9,6 +9,29 @@ from aiohttp.resolver import DefaultResolver
 SCORES = ("combat", "offense", "defense", "support")
 
 
+# Verified against the December 2026 7DR export by UUID, end time, roster size
+# and all four score totals. Never infer CRCON IDs from dates or map names.
+MIGRATED_GAMES = {
+    "4460b888-bcc1-544b-97f5-fe7c7dfd224b": 2812,
+    "db5ba3b8-f632-53dd-89df-5269113d97ed": 2832,
+    "ffcb60c2-7022-5a55-8f7c-e8fb8fe5402d": 2880,
+    "57fb77df-4013-5a21-a8f4-bcf3e12552c1": 2896,
+    "bef5a5c2-5e00-5aee-89c7-d598d1bbdd96": 2906,
+    "c6051c6b-c3c7-5f1a-b736-73bc968d0f77": 2926,
+    "3295c4ed-99a1-5e2b-b80c-6ee87eb4bdd0": 2951,
+    "8d393d13-3457-5b8f-af84-02e88d0c2e5b": 2999,
+    "2b54970e-e27e-5421-9e92-31e3b7e9edbd": 3005,
+    "b8cad1aa-7a27-588d-a743-5f02bcfe11a0": 3016,
+    "f2b535b7-0e81-58e0-937a-f33ce1693ea2": 3075,
+    "3efbd263-0994-5e4d-be37-364f86c2360d": 3111,
+    "fb71e7f8-0486-5465-bdb0-1f693ef1921d": 3117,
+    "5cb1a8fd-ea77-5756-9a03-a3371ba285c3": 3132,
+    "653eee45-195f-5a39-a053-1feca6e7d907": 3140,
+}
+CRCON_API = "https://7drstats.hllfrontline.com/api/get_map_scoreboard?map_id="
+MIGRATED_SOURCES = {CRCON_API + str(game): mid for mid, game in MIGRATED_GAMES.items()}
+
+
 def source_url(link):
     from cogs.wardiary import WarDiaryCog, _canonical_stats_link
     canonical = _canonical_stats_link(str(link or ""))
@@ -28,11 +51,15 @@ def source_url(link):
     if mid:
         if parsed.port not in (None, 443) or parsed.params:
             raise ValueError("Unsupported Bifrost match URL")
+        if mid in MIGRATED_GAMES:
+            return CRCON_API + str(MIGRATED_GAMES[mid])
         slug = parsed.path.split("/")[2]
-        return f"https://{host.rstrip('.')}/hll/{slug}/{mid}/crcon"
+        return f"https://bifroststats.com/hll/{slug}/{mid}/crcon"
     api = WarDiaryCog._crcon_match_api_url(canonical)
     if not api:
         raise ValueError("Use a specific completed match stats link")
+    if host == "7drstats.hllfrontline.com" and urlparse(api).path == "/api/get_map_scoreboard":
+        return CRCON_API + str(int(parse_qs(urlparse(api).query)["map_id"][0]))
     return api
 
 
@@ -102,21 +129,38 @@ def sources(records, *, cached_imports=None):
     archived = {}
     for url, saved in (cached_imports or {}).items():
         if saved.get("updated_at") and saved.get("rows"):
-            mid = archived_match_id(url)
+            mid = archived_match_id(url) or MIGRATED_SOURCES.get(url)
             if mid and (mid not in archived or saved["updated_at"] > cached_imports[archived[mid]]["updated_at"]):
                 archived[mid] = url
     linked = {}
     for record in records:
         try:
             link = record.get("stats_link")
-            mid = archived_match_id(link)
-            source = archived.get(mid) or source_url(link)
+            target = source_url(link)
+            mid = archived_match_id(link) or MIGRATED_SOURCES.get(target)
+            source = archived.get(mid, target)
             if mid:
                 archived.setdefault(mid, source)
         except (ValueError, TypeError):
             continue
         linked.setdefault(source, []).append(record)
     return linked
+
+
+def enrich_archive(previous, rows):
+    """Fill missing scores by player ID without changing archived match totals."""
+    by_id = {row["player_id"].casefold(): row for row in rows}
+    enriched = []
+    for old in previous:
+        new = by_id.get(old["player_id"].casefold(), {})
+        row = old.copy()
+        for key in SCORES:
+            if row.get(key) is None and new.get(key) is not None:
+                row[key] = new[key]
+        enriched.append(row)
+    if enriched == previous:
+        raise ValueError("No missing scores recovered for archived players")
+    return enriched
 
 
 def clan_tag(name):
