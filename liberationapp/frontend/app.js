@@ -4,7 +4,8 @@ const state = { data: null, view: VIEWS.has(requestedView) ? requestedView : "ov
 const warLeaderboardSort = { key: "kills", direction: "desc" };
 const WAR_LEADERBOARD_COLUMNS = [
   ["rank", "Rank"], ["name", "Player"], ["kills", "Kills"], ["deaths", "Deaths"],
-  ["kd", "K/D"], ["matches", "Matches"], ["kills_per_match", "Kills / match"]
+  ["kd", "K/D"], ["kills_per_minute", "KPM"], ["combat", "Combat"],
+  ["offense", "Offensive"], ["defense", "Defensive"], ["support", "Support"], ["matches", "Matches"]
 ];
 let gameRequestOptions = null;
 let knowledgeArticles = [];
@@ -415,10 +416,10 @@ function renderWarDiaryLeaderboard() {
     [board.duplicate_links, "duplicate links"], [board.failed, "failed imports"],
     [board.pending, "awaiting import"], [board.stale, "using older stats"]
   ].filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
-  $("#war-kills-status").textContent = `Raw kills for 7DR-tagged players and linked clan T17 IDs. Updated automatically.${gaps.length ? ` Coverage: ${gaps.join(" · ")}.` : ""}`;
+  $("#war-kills-status").textContent = `Ranked by kills. KPM is kills per minute played. Scores are cumulative. * Partial total. A dash means unavailable.${gaps.length ? ` Coverage: ${gaps.join(" · ")}.` : ""}`;
   const rows = [...board.rows].sort((left, right) => {
     const a = left[warLeaderboardSort.key], b = right[warLeaderboardSort.key];
-    // Missing K/D values stay at the bottom in either direction.
+    // Missing values stay at the bottom in either direction.
     if (a == null && b != null) return 1;
     if (a != null && b == null) return -1;
     const compared = a == null ? 0 : warLeaderboardSort.key === "name"
@@ -433,7 +434,20 @@ function renderWarDiaryLeaderboard() {
     const arrow = active ? direction === "asc" ? "↑" : "↓" : "↕";
     return `<th scope="col" aria-sort="${active ? direction === "asc" ? "ascending" : "descending" : "none"}"><button type="button" class="leaderboard-sort" data-war-sort="${key}" aria-label="Sort by ${label}, ${next}">${label} <span aria-hidden="true">${arrow}</span></button></th>`;
   }).join("");
-  $("#war-kills-leaderboard").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${rows.map(row => `<tr><td>${row.rank}</td><td>${escapeHtml(row.name)}</td><td>${row.kills.toLocaleString()}</td><td>${row.deaths.toLocaleString()}</td><td>${row.kd ?? "—"}</td><td>${row.matches}</td><td>${row.kills_per_match}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No 7DR player stats imported yet. Match-specific stats links are required in the War Diary.");
+  const body = rows.map(row => {
+    const cells = WAR_LEADERBOARD_COLUMNS.map(([key]) => {
+      const value = row[key];
+      if (key === "name") return `<td>${escapeHtml(value)}</td>`;
+      if (value == null) return "<td>&mdash;</td>";
+      const count = row.score_matches?.[key];
+      const formatted = key === "kills_per_minute" ? value.toFixed(2) : value.toLocaleString("en-GB");
+      return count != null && count < row.matches
+        ? `<td title="Score available for ${count} of ${row.matches} matches">${formatted}*</td>`
+        : `<td>${formatted}</td>`;
+    });
+    return `<tr>${cells.join("")}</tr>`;
+  }).join("");
+  $("#war-kills-leaderboard").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>` : emptyState("No 7DR player stats imported yet. Match-specific stats links are required in the War Diary.");
 }
 
 $("#war-kills-leaderboard").addEventListener("click", event => {

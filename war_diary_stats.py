@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, urlparse
 
 from aiohttp.resolver import DefaultResolver
 
+SCORES = ("combat", "offense", "defense", "support")
+
 
 def source_url(link):
     from cogs.wardiary import WarDiaryCog, _canonical_stats_link
@@ -66,8 +68,9 @@ def parse_export(payload, source):
         values = [player.get(key) for key in ("kills", "deaths", "time_seconds")]
         if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in values):
             raise ValueError("Invalid player totals")
+        scores = {key: player[key] if type(player.get(key)) is int else None for key in SCORES}
         rows.append(dict(player_id=identity, name=str(player.get("player") or "Unknown player"),
-                         kills=values[0], deaths=values[1], seconds=values[2]))
+                         kills=values[0], deaths=values[1], seconds=values[2], **scores))
     return rows
 
 
@@ -131,10 +134,15 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True):
         for row in imports[source]["rows"]:
             if clan_only and row["player_id"] not in ids:
                 continue
-            total = totals.setdefault(row["player_id"], dict(player_id=row["player_id"], name=row["name"], kills=0, deaths=0, matches=0, seconds=0))
+            total = totals.setdefault(row["player_id"], dict(player_id=row["player_id"], name=row["name"], kills=0, deaths=0, matches=0, seconds=0,
+                                                            score_matches=dict.fromkeys(SCORES, 0)))
             total["name"] = row["name"]
             for key in ("kills", "deaths", "seconds"):
                 total[key] += row[key]
+            for key in SCORES:
+                if row.get(key) is not None:
+                    total[key] = total.get(key, 0) + row[key]
+                    total["score_matches"][key] += 1
             total["matches"] += 1
     rows = sorted(totals.values(), key=lambda row: (-row["kills"], row["name"].casefold(), row["player_id"]))
     last_kills, rank = None, 0
@@ -143,7 +151,9 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True):
             rank = index
         last_kills = row["kills"]
         row.update(rank=rank, kd=round(row["kills"] / row["deaths"], 2) if row["deaths"] else None,
-                   kills_per_match=round(row["kills"] / row["matches"], 1))
+                   kills_per_minute=round(row["kills"] * 60 / row["seconds"], 2) if row["seconds"] else None)
+        for key in SCORES:
+            row.setdefault(key, None)
     return dict(rows=rows, recorded=len(records), imported=len(valid),
                 missing_links=sum(not record.get("stats_link") for record in records),
                 unsupported_links=sum(bool(record.get("stats_link")) for record in records) - sum(len(entries) for entries in linked.values()),

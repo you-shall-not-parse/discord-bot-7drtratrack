@@ -42,7 +42,7 @@ def test_frontend_assets_exist_and_are_wired() -> None:
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in login
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in report
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in admin
-    assert '<script defer src="/assets/app.js?v=19"></script>' in index
+    assert '<script defer src="/assets/app.js?v=20"></script>' in index
     assert '<div class="hub-tabs-scroll">' in index
     assert 'src="/assets/emblem_7dr.png"' in index
     assert "7th Armoured Division" in index

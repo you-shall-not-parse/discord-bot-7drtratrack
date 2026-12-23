@@ -68,10 +68,30 @@ def test_leaderboard_clan_filter_stable_identity_ties_and_updated_name():
     board = leaderboard(records, {source: saved, second: newest})
     assert [row["rank"] for row in board["rows"]] == [1, 1]
     rat = next(row for row in board["rows"] if row["player_id"] == "one")
-    assert (rat["name"], rat["kills"], rat["matches"], rat["kd"], rat["kills_per_match"]) == ("New name", 20, 2, 5, 10)
+    assert (rat["name"], rat["kills"], rat["matches"], rat["kd"], rat["kills_per_minute"]) == ("New name", 20, 2, 5, 1.71)
     assert not any(row["player_id"] == "two" for row in board["rows"])
     assert next(row for row in board["rows"] if row["player_id"] == "three")["kd"] is None
     assert len(leaderboard([match()], {source: saved}, known_ids={"two"})["rows"]) == 2
+
+
+def test_score_totals_and_missing_data():
+    source, saved = imported()
+    payload = export()
+    player = payload["result"]["player_stats"][0]
+    player.update(combat=386, offense=240, defense=1260, support=0, time_seconds=0)
+    saved["rows"] = parse_export(payload, source)
+    row = leaderboard([match()], {source: saved})["rows"][0]
+    assert row["kills_per_minute"] is None
+    assert (row["combat"], row["offense"], row["defense"], row["support"]) == (386, 240, 1260, 0)
+    link = "https://stats.example.com/games/11"
+    second = source_url(link)
+    player.update(combat=100, offense=None, support=True, time_seconds=1200)
+    payload["result"]["id"] = 11
+    other = {**saved, "rows": parse_export(payload, second)}
+    row = leaderboard([match(), {**match(), "stats_link": link}], {source: saved, second: other})["rows"][0]
+    assert (row["combat"], row["offense"], row["defense"], row["support"]) == (486, 240, 2520, 0)
+    assert row["score_matches"] == dict(combat=2, offense=1, defense=2, support=1)
+    assert row["kills_per_minute"] == 1.2
 
 
 def test_bifrost_exports_backfill_and_never_count_twice():
@@ -251,6 +271,24 @@ def test_bifrost_worker_backfills_saved_match_and_keeps_it_offline(tmp_path, mon
         board = FrontlineWeb._war_diary_payload(cog)["kills_leaderboard"]
         assert board["imported"] == 1
         assert board["rows"][0]["kills"] == 12
+        # Simulate a pre-score archive and a source with a changed roster.
+        saved = cog._stats_imports[source]
+        saved["rows"] = [dict(player_id="one", name="[7DR] Rat", kills=5, deaths=2, seconds=300)]
+        rows[0].update(combat=123, offense=12, defense=30, support=0)
+        with patch("war_diary_stats.fetch_export", new=AsyncMock(side_effect=ValueError("offline"))) as fetch:
+            await cog.import_match_stats()
+            await cog.import_match_stats()
+            fetch.assert_awaited_once()
+        assert cog._stats_imports[source]["rows"] == saved["rows"]
+        cog._stats_imports[source]["attempted_at"] = "2020-01-01T00:00:00+00:00"
+        with patch("war_diary_stats.fetch_export", new=AsyncMock(return_value=rows)) as fetch:
+            await cog.import_match_stats()
+            cog._stats_imports[source]["attempted_at"] = "2020-01-01T00:00:00+00:00"
+            await cog.import_match_stats()
+            fetch.assert_awaited_once()
+        assert cog._stats_imports[source]["rows"] == [
+            {**saved["rows"][0], "combat": 123, "offense": 12, "defense": 30, "support": 0}
+        ]
 
     asyncio.run(run())
 

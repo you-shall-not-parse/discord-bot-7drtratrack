@@ -1329,7 +1329,7 @@ class WarDiaryCog(commands.Cog):
 			return
 		import aiohttp
 		import ssl
-		from war_diary_stats import PublicResolver, archived_match_id, fetch_export, sources
+		from war_diary_stats import SCORES, PublicResolver, archived_match_id, fetch_export, sources
 		try:
 			async with self._match_lock:
 				changed = False
@@ -1350,11 +1350,16 @@ class WarDiaryCog(commands.Cog):
 					if len(records) != 1:
 						continue
 					previous = self._stats_imports.get(source, {})
-					if archived_match_id(source) and previous.get("updated_at") and previous.get("rows"):
+					cached = bool(previous.get("updated_at") and previous.get("rows"))
+					archive = cached and archived_match_id(source)
+					backfill = cached and "combat" not in previous["rows"][0]
+					if archive and not backfill:
 						continue
 					try:
 						age = (_utcnow() - datetime.fromisoformat(previous["attempted_at"])).total_seconds()
-						if age < (900 if previous.get("error") else 86400):
+						first_backfill = backfill and not previous.get("score_attempted")
+						retry_after = 900 if previous.get("error") and not archive else 86400
+						if not first_backfill and age < retry_after:
 							continue
 					except (KeyError, ValueError, TypeError):
 						pass
@@ -1362,9 +1367,17 @@ class WarDiaryCog(commands.Cog):
 					try:
 						rows = await fetch_export(session, source)
 						updated = {"rows": rows, "updated_at": now, "attempted_at": now, "error": None}
+						if archive:
+							# Only enrich archived players. Preserve the original roster and totals.
+							by_id = {row["player_id"]: row for row in rows}
+							enriched = [{**row, **{key: by_id.get(row["player_id"], {}).get(key) for key in SCORES}}
+							            for row in previous["rows"]]
+							updated.update(rows=enriched, updated_at=previous["updated_at"])
 					except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError) as exc:
 						updated = {**previous, "attempted_at": now, "error": str(exc)[:200]}
 						log.warning("War Diary stats import failed for %s: %s", source, exc)
+					if backfill:
+						updated["score_attempted"] = True
 					atomic_json_dump(STATS_STATE_PATH, {**self._stats_imports, source: updated})
 					self._stats_imports[source] = updated
 		except Exception:
