@@ -1,4 +1,4 @@
-const VIEWS = new Set(["overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
+const VIEWS = new Set(["overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "global-ratings", "player-progression", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
 const requestedView = location.hash.replace(/^#/, "");
 const state = { data: null, view: VIEWS.has(requestedView) ? requestedView : "overview", eventLayout: "list" };
 const warBoards = [
@@ -530,6 +530,7 @@ function showView(view, updateHash = true) {
   document.querySelectorAll(".dashboard-view").forEach(section => { section.hidden = section.id !== state.view; });
   document.querySelectorAll(".tab").forEach(tab => tab.classList.toggle("active", tab.dataset.view === state.view));
   if (updateHash) history.replaceState(null, "", `#${state.view}`);
+  window.showRatingsView?.(state.view);
 }
 
 window.addEventListener("hashchange", () => showView(location.hash.replace(/^#/, ""), false));

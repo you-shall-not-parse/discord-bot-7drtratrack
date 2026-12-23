@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import socket
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
@@ -22,7 +22,8 @@ from state_io import atomic_json_dump
 from config.common import CLAN_NAMES_PATH, MAIN_GUILD_ID, SCOREBOARD_FONT_PATH
 from config.hll_API_config import bifrost_stats_host, retired_stats_host
 from data_paths import data_path
-from diary_board import caption, month_label, month_options, parse_month, render_poster
+from diary_board import caption, month_label, month_options, parse_month, render_poster, render_ratings_poster
+import hll_ratings
 
 
 log = logging.getLogger(__name__)
@@ -799,6 +800,7 @@ class WarDiaryCog(commands.Cog):
 		self._ensure_lock = asyncio.Lock()
 		self._match_lock = asyncio.Lock()
 		self._diaryboard_lock = asyncio.Lock()
+		self.ratings_error = None
 		self._background_cache: dict[str, bytes] = {}
 		self._missing_background_sources: set[str] = set()
 		try:
@@ -1333,11 +1335,29 @@ class WarDiaryCog(commands.Cog):
 	async def cog_load(self) -> None:
 		self.bot.add_view(WarDiaryMainView(self))
 		self.import_match_stats.start()
+		self.capture_ratings.start()
 		self.post_monthly_diaryboard.start()
 
 	async def cog_unload(self) -> None:
 		self.import_match_stats.cancel()
+		self.capture_ratings.cancel()
 		self.post_monthly_diaryboard.cancel()
+
+	@tasks.loop(time=[time(hour, 50, tzinfo=hll_ratings.UK) for hour in (5, 11, 17, 23)])
+	async def capture_ratings(self) -> None:
+		# Only the first success and the end-of-day reading need an API call.
+		try:
+			await hll_ratings.refresh()
+			self.ratings_error = None
+		except Exception as exc:
+			log.warning("HLL Records snapshot unavailable: %s", exc, exc_info=True)
+			self.ratings_error = (str(exc) if isinstance(exc, ValueError) and str(exc).startswith("HLL Records returned HTTP ")
+			                      else "The latest HLL Records update failed.")
+
+	@capture_ratings.before_loop
+	async def before_capture_ratings(self) -> None:
+		await self.bot.wait_until_ready()
+		await self.capture_ratings()
 
 	@tasks.loop(minutes=5)
 	async def import_match_stats(self) -> None:
@@ -2028,10 +2048,30 @@ class WarDiaryCog(commands.Cog):
 		content = caption(period, board)
 		if period == _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date().replace(day=1):
 			content += "\nMonth in progress. These results are provisional."
-		attachment = discord.File(io.BytesIO(png), filename=f"7dr-diaryboard-{period:%Y-%m}.png",
-		                          description=f"7DR War Diary top five players by category for {month_label(period)}")
-		with closing(attachment) as file:
-			return await send(content=content, file=file, allowed_mentions=discord.AllowedMentions.none())
+		pages = [(png, "7DR War Diary")]
+		try:
+			ratings = await asyncio.to_thread(hll_ratings.standings, period)
+			second = await asyncio.to_thread(render_ratings_poster, period, ratings)
+			pages.append((second, "7DR global HLL Records awards"))
+			if ratings["day"]:
+				content += f"\nPage 2 · HLL Records standings on {ratings['day']}."
+				if ratings["baseline"]:
+					content += f" Gains use the first available rating from {ratings['baseline']}."
+				else:
+					content += " Gains need a second daily reading."
+			else:
+				content += "\nPage 2 · No HLL Records ratings were saved for this month."
+		except Exception:
+			log.exception("Could not prepare the ratings page for %s", period)
+			content += "\nThe HLL Records page is temporarily unavailable."
+		with ExitStack() as stack:
+			files = []
+			for index, (image, title) in enumerate(pages, 1):
+				suffix = "" if index == 1 else "-page-2"
+				attachment = discord.File(io.BytesIO(image), filename=f"7dr-diaryboard-{period:%Y-%m}{suffix}.png",
+				                          description=f"{title} for {month_label(period)}, page {index}")
+				files.append(stack.enter_context(closing(attachment)))
+			return await send(content=content, files=files, allowed_mentions=discord.AllowedMentions.none())
 
 	async def _publish_diaryboard(self, period: date) -> None:
 		"""Only successful scheduled sends count towards monthly delivery."""
@@ -2104,6 +2144,36 @@ class WarDiaryCog(commands.Cog):
 		today = _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date()
 		return [app_commands.Choice(name=label, value=label)
 		        for label in month_options(self._get_match_records(), current, today)]
+
+	async def _show_rating(self, interaction: discord.Interaction, user_id: int) -> None:
+		await interaction.response.defer(ephemeral=True, thinking=True)
+		try:
+			row = await asyncio.to_thread(hll_ratings.member_rating, user_id)
+		except Exception:
+			log.exception("Could not read HLL Records member rating")
+			await interaction.followup.send("Saved ratings are temporarily unavailable.", ephemeral=True)
+			return
+		if row is None:
+			await interaction.followup.send("No saved rating for this member yet. Check their Basic Trained T17 link.", ephemeral=True)
+			return
+		embed = discord.Embed(title=discord.utils.escape_markdown(row["name"]), colour=0xA8AD73,
+		                      description=f"HLL Records · {row['day']} · {row['status'].capitalize()} infantry rating")
+		for key, title in (("hscore", "H-Score"), ("elo", "Infantry Kill ELO"), ("rank", "Global infantry rank"),
+		                   ("hscore_gain", "Monthly H-Score"), ("elo_gain", "Monthly ELO"), ("rank_gain", "Places gained")):
+			value = row[key]
+			label = "—" if value is None else format(value, "+,.2f" if key.endswith("_gain") else ",.2f").rstrip("0").rstrip(".")
+			embed.add_field(name=title, value=label)
+		await interaction.followup.send(embed=embed, ephemeral=True)
+
+	@app_commands.command(name="myrating", description="Show your latest saved HLL Records ratings privately.")
+	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+	async def myrating(self, interaction: discord.Interaction) -> None:
+		await self._show_rating(interaction, interaction.user.id)
+
+	@app_commands.command(name="rating", description="Look up a 7DR member's latest HLL Records ratings.")
+	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+	async def rating(self, interaction: discord.Interaction, player: discord.Member) -> None:
+		await self._show_rating(interaction, player.id)
 
 	@app_commands.command(name="wardiary_leaderboard", description="Show 7DR kills from linked War Diary match stats.")
 	@app_commands.guild_only()

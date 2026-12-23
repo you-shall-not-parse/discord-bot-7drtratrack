@@ -23,6 +23,7 @@ from openpyxl import Workbook
 
 from config import MAIN_GUILD_ID
 from data_paths import data_path
+import hll_ratings
 from rank_order import DEFAULT_RANK_ORDER
 from spreadsheet_security import safe_spreadsheet_value
 from state_io import atomic_json_dump
@@ -155,6 +156,7 @@ class FrontlineWeb:
         app.router.add_get("/admin", self.admin_page)
         app.router.add_post("/admin/logout", self.admin_logout)
         app.router.add_get("/api/dashboard", self.dashboard)
+        app.router.add_get("/api/hll-ratings", self.hll_ratings)
         app.router.add_get("/api/hllv-search", self.hllv_search)
         app.router.add_get("/api/session-member", self.session_member)
         app.router.add_post("/api/session-member", self.select_session_member)
@@ -1715,6 +1717,22 @@ class FrontlineWeb:
 
         return web.Response(body=cached_body, content_type="application/json", charset="utf-8")
 
+    async def hll_ratings(self, request: web.Request) -> web.Response:
+        """Only serve local snapshots. Opening a tab never calls the upstream API."""
+        player = request.query.get("player")
+        try:
+            if player is not None:
+                if player != "clan" and not re.fullmatch(r"[0-9a-f]{24}", player):
+                    return web.json_response({"error": "Invalid player selection."}, status=400)
+                series = await asyncio.to_thread(hll_ratings.history, player)
+                return web.json_response({"history": series})
+            board = await asyncio.to_thread(hll_ratings.standings)
+            board["warning"] = getattr(self.bot.get_cog("WarDiaryCog"), "ratings_error", None)
+            return web.json_response(board)
+        except sqlite3.Error:
+            logger.exception("Cannot read HLL Records history")
+            return web.json_response({"error": "Rating history is temporarily unavailable."}, status=503)
+
     async def _build_dashboard_payload(self) -> dict[str, Any]:
         guild = self.bot.get_guild(MAIN_GUILD_ID)
         if guild is None:
@@ -1981,7 +1999,7 @@ class FrontlineWeb:
             path = CLAN_EMBLEM_PATH
         elif filename == "website_backg.webp":
             path = WEBSITE_BACKGROUND_PATH
-        elif filename in {"app.css", "app.js", "report.js"}:
+        elif filename in {"app.css", "app.js", "ratings.js", "report.js"}:
             path = FRONTEND_DIR / filename
         else:
             raise web.HTTPNotFound()

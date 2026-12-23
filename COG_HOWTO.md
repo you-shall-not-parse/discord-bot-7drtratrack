@@ -324,9 +324,19 @@ Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to
 
 At 09:00 UK time on the first day of each month, the bot posts the previous calendar month's results in [the results channel](https://discord.com/channels/1097913605082579024/1097984095411253279), starting with December 2026 on 1 January 2027. It checks again on startup and daily if the post failed or no player stats were available. Keep the scheduled delivery records in `wardiary_state.json` when migrating the bot to avoid duplicate posts.
 
-The date played in the War Diary determines which games count. Each section ranks five distinct 7DR players by kills, deaths, combat, support, matches played, kills per minute or best single-game kills. KPM uses total kills divided by total minutes played and requires three matches in that month. Ties go in service name order. An asterisk marks a partial score. A dash marks an unfilled place.
+Page one counts competitive and friendly matches by the date played in the War Diary. Each section ranks five distinct 7DR players by kills, deaths, combat, support, matches played, kills per minute or best single-game kills. KPM uses total kills divided by total minutes played and requires three matches in that month. Ties go in service name order. An asterisk marks a partial score. A dash marks an unfilled place.
 
-Deploy `diary_board.py` and the three files `data/Vintage Rat Radio Poster.png`, `data/BarlowCondensed-Bold.ttf` and `data/Bangers-Regular.ttf` alongside the cog. The bot checks `BOT_DATA_DIR` first and falls back to the repository's `data` directory.
+Page two uses the last successful HLL Records snapshot inside the chosen month. It shows the five best H-Scores, infantry Kill ELOs, global infantry ranks and estimated win impacts, plus the five largest positive gains in H-Score, Kill ELO and places. Players without an H-Score receive no impact award for the API's default contribution. Months without ratings show dashes. A failure to render page two still allows page one to be sent.
+
+Deploy `diary_board.py`, `hll_ratings.py`, the dashboard assets including `ratings.js` and the four files `data/Vintage Rat Radio Poster1.png`, `data/Page 2 Awards and Climbing Ranks.png`, `data/BarlowCondensed-Bold.ttf` and `data/Bangers-Regular.ttf` alongside the cog. The bot checks `BOT_DATA_DIR` first and falls back to the repository's `data` directory.
+
+### HLL Records ratings
+
+Global Ratings covers the main guild's Basic Trained members with a linked T17 player ID. The bot sends only the game IDs in groups of up to 100 to `https://hllrecords.com/api/balance`, using the unassigned team and neutral Warfare defaults. It never queries Vietnam. The 7DR rank orders H-Scores within the clan. Global rank refers to infantry Kill ELO. The website and Discord commands read local snapshots, so opening a profile does not make an external request.
+
+The bot checks on startup and at 05:50, 11:50, 17:50 and 23:50 UK time. The first successful reading and the 23:50 close share a single daily record. A failed refresh preserves the last successful snapshot. If the Global Ratings tab reports HTTP 403, check the host's access with HLL Records. The bot cannot reconstruct historical ratings from match stats. Back up `hll_ratings.db` under the bot's data directory when migrating.
+
+Monthly gains compare against the previous month's final calendar day or the first available value in the selected month. Two readings on distinct dates are required. Moving from rank 200 to rank 150 gains 50 places. The separate 14-day change comes from HLL Records. Select a name in Global Ratings or open Player Progression to inspect a player or clan average over time. Unavailable values are excluded from averages. Use `/myrating` or `/rating player:@member` for a private Discord lookup.
 
 ### Match imports and corrections
 
@@ -338,7 +348,7 @@ Use `/wardiary_edit` inside a result thread, or provide its forum-post link or t
 
 Overview: Keeps a cleaner record of wars, events, or match history.
 
-Slash commands: `/diaryboard`, `/wardiary_leaderboard`, `/wardiary_edit`, `/wardiary_export`, `/transcript`.
+Slash commands: `/diaryboard`, `/myrating`, `/rating`, `/wardiary_leaderboard`, `/wardiary_edit`, `/wardiary_export`, `/transcript`.
 
 How to use: Use the submission button in the War Diary forum to record results. Select the map and its midpoint, then choose the combined match type and result. Choose `Other / not listed` to type a midpoint that is not in the catalogue. Finally select **Played as**: Axis, Allies, British, or Canadians; this opens the date and optional stats-link form. Each successful submission also opens `Event Review 7DR Vs OPPONENT MAP DD/MM/YY` in the event review channel. Run `/transcript` inside one of those threads to privately download its full discussion as a text file. Members with a configured War Diary role can run `/wardiary_export` to download a CSV containing the match date, map, midpoint, clans played, result, played-as faction, Allied clan, Axis clan, and stats link. Downloads are only shown to the person who ran the command.
 

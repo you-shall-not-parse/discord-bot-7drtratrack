@@ -15,16 +15,23 @@ from war_diary_stats import match_date
 MONTHS = ("January", "February", "March", "April", "May", "June",
           "July", "August", "September", "October", "November", "December")
 
-# Name start, name end, value centre and the five row centres on the original
-# 1024 x 1536 artwork. Each strip has slightly different printed ruling.
+# Name start, name end, value centre and the five printed row centres.
 PANELS = {
-    "kills":            (95, 365, 432, (498, 521, 545, 569, 593)),
-    "deaths":           (595, 867, 935, (498, 521, 545, 569, 593)),
-    "combat":           (95, 370, 435, (752, 775, 798, 821, 843)),
-    "support":          (595, 869, 935, (752, 775, 798, 821, 843)),
-    "matches":          (95, 368, 435, (995, 1017, 1040, 1062, 1084)),
-    "kills_per_minute": (595, 873, 937, (995, 1017, 1040, 1062, 1084)),
-    "best_kills":       (347, 780, 888, (1245, 1266, 1287, 1308, 1329)),
+    "kills":            (104, 402, 475, (500, 523, 547, 571, 595)),
+    "deaths":           (654, 952, 1025, (500, 523, 547, 571, 595)),
+    "combat":           (104, 407, 477, (753, 776, 799, 821, 844)),
+    "support":          (654, 954, 1026, (753, 776, 799, 821, 844)),
+    "best_kills":       (104, 406, 478, (1005, 1028, 1052, 1076, 1100)),
+    "kills_per_minute": (654, 959, 1028, (1005, 1028, 1052, 1076, 1100)),
+}
+RATING_PANELS = {
+    "hscore":      (95, 352, 428, (481, 504, 528, 552, 575)),
+    "elo":         (595, 852, 928, (481, 504, 528, 552, 575)),
+    "rank":        (95, 352, 428, (721, 744, 768, 792, 816)),
+    "hscore_gain": (595, 852, 928, (721, 744, 768, 792, 816)),
+    "elo_gain":    (95, 352, 428, (957, 981, 1005, 1029, 1054)),
+    "impact":      (595, 852, 928, (957, 981, 1005, 1029, 1054)),
+    "rank_gain":   (110, 645, 823, (1175, 1201, 1228, 1256, 1284)),
 }
 
 
@@ -54,7 +61,7 @@ def month_options(records, query: str, today: date) -> list[str]:
 def rankings(rows: list[dict]) -> dict[str, list[tuple[str, str]]]:
     """Rank by unrounded values. Break a tie by service name, then player ID."""
     panels = {}
-    for key in PANELS:
+    for key in (*PANELS, "matches"):
         entries = []
         for row in rows:
             if key == "kills_per_minute":
@@ -74,6 +81,18 @@ def rankings(rows: list[dict]) -> dict[str, list[tuple[str, str]]]:
     return panels
 
 
+def rating_rankings(rows):
+    panels = {}
+    for field in RATING_PANELS:
+        gain = field.endswith("_gain")
+        eligible = [r for r in rows if r[field] is not None and (not gain or r[field] > 0)]
+        direction = 1 if field == "rank" else -1
+        eligible.sort(key=lambda r: (direction * r[field], r["name"].casefold(), r["player"]))
+        prefix = "+" if gain else "#" if field == "rank" else ""
+        panels[field] = [(r["name"], prefix + f"{r[field]:,.2f}".rstrip("0").rstrip(".")) for r in eligible[:5]]
+    return panels
+
+
 def caption(period: date, board: dict) -> str:
     lines = [f"**The Desert Rat  |  {month_label(period)}**",
              f"{board['imported']} of {board['recorded']} War Diary matches imported. "
@@ -90,18 +109,27 @@ def _asset(filename: str) -> Path:
 
 
 def render_poster(period: date, board: dict) -> bytes:
-    """Typeset the supplied poster without altering the source file."""
-    with Image.open(_asset("Vintage Rat Radio Poster.png")) as template:
+    return _render_page(period, rankings(board["rows"]), False)
+
+
+def render_ratings_poster(period: date, board: dict) -> bytes:
+    return _render_page(period, rating_rankings(board["rows"]), True)
+
+
+def _render_page(period, entries, ratings):
+    filename = "Page 2 Awards and Climbing Ranks.png" if ratings else "Vintage Rat Radio Poster1.png"
+    with Image.open(_asset(filename)) as template:
         poster = template.convert("RGB")
-    if poster.size != (1024, 1536):
-        raise ValueError("The Desert Rat poster must be 1024 by 1536 pixels.")
+    expected = (1024, 1536) if ratings else (1122, 1402)
+    if poster.size != expected:
+        raise ValueError(f"{filename} must be {expected[0]} by {expected[1]} pixels.")
 
     # Supersample only the lettering. Keep the original illustration pixel sharp.
     scale = 3
     body = ImageFont.truetype(_asset("BarlowCondensed-Bold.ttf"), 23 * scale)
-    headline = ImageFont.truetype(_asset("Bangers-Regular.ttf"), 34 * scale)
+    headline = ImageFont.truetype(_asset("Bangers-Regular.ttf"), 42 * scale)
 
-    def print_text(text, x, y, width, height, *, centre=False, title=False):
+    def print_text(text, x, y, width, height, *, centre=False, title=False, angle=0):
         font = headline if title else body
         text = " ".join(text.split())[:100] or "—"
         left, top, right, bottom = font.getbbox(text)
@@ -110,19 +138,31 @@ def render_poster(period: date, board: dict) -> bytes:
         factor = min(1 / scale, height / mask.height, width / mask.width)
         mask = mask.resize((max(1, round(mask.width * factor)), max(1, round(mask.height * factor))),
                            Image.Resampling.LANCZOS)
-        if title:
-            mask = mask.rotate(4.2, expand=True, resample=Image.Resampling.BICUBIC)
+        if angle:
+            mask = mask.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
         pos = (round(x - mask.width / 2) if centre else x, round(y - mask.height / 2))
         poster.paste("#811911" if title else "#21170f", pos, mask)
 
-    print_text(month_label(period).upper(), 513, 199, 216, 27, centre=True, title=True)
-    for key, leaders in rankings(board["rows"]).items():
-        start, end, centre, lines = PANELS[key]
+    if ratings:
+        print_text(month_label(period).upper(), 489, 166, 270, 25, centre=True, title=True, angle=2.7)
+    else:
+        print_text(month_label(period).upper(), 548, 200, 278, 31, centre=True, title=True, angle=3.1)
+        # The supplied artwork labels only competitive games. Both match types count.
+        draw = ImageDraw.Draw(poster)
+        draw.polygon([(109, 278), (122, 244), (375, 233), (359, 266)], fill="#f6dfbc")
+        print_text("COMPETITIVE & FRIENDLY", 242, 255, 225, 22, centre=True, title=True, angle=2.5)
+        print_text("MOST MATCHES", 15, 1377, 138, 23, title=True)
+        for i, (name, value) in enumerate(entries["matches"]):
+            x = 164 + i * 191
+            draw.line((x, 1363, x, 1391), fill="#8b5534", width=1)
+            print_text(name, x + 9, 1377, 143, 16)
+            print_text(value, x + 171, 1377, 30, 18, centre=True, title=True)
+    for key, (start, end, centre, lines) in (RATING_PANELS if ratings else PANELS).items():
+        leaders = entries[key]
         for index, y in enumerate(lines):
             name, value = leaders[index] if index < len(leaders) else ("—", "—")
-            height = 16 if key == "best_kills" else 17
-            print_text(name, start, y, end - start, height)
-            print_text(value, centre, y, 93, height, centre=True)
+            print_text(name, start, y, end - start, 17)
+            print_text(value, centre, y, 108, 17, centre=True)
 
     output = io.BytesIO()
     poster.save(output, format="PNG")

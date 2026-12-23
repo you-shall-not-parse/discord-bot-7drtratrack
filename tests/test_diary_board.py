@@ -77,12 +77,13 @@ def test_month_picker_uses_recorded_months_only():
 def test_poster_uses_supplied_art_and_fills_every_printed_panel():
     poster = render_poster(date(2026, 12, 1), december())
     with Image.open(io.BytesIO(poster)) as rendered, Image.open(
-        PROJECT_ROOT / "data" / "Vintage Rat Radio Poster.png"
+        PROJECT_ROOT / "data" / "Vintage Rat Radio Poster1.png"
     ) as original:
-        assert rendered.size == original.size == (1024, 1536)
+        assert rendered.size == original.size == (1122, 1402)
         diff = ImageChops.difference(original.convert("RGB"), rendered)
         assert diff.crop((400, 180, 625, 218)).getbbox()
-        assert not diff.crop((0, 250, 1024, 370)).getbbox()
+        assert not diff.crop((0, 280, 1024, 365)).getbbox()
+        assert diff.crop((160, 1356, 1122, 1402)).getbbox()
         for start, end, value, centres in PANELS.values():
             y = centres[0]
             assert diff.crop((start, y - 10, end, y + 10)).getbbox()
@@ -101,6 +102,11 @@ def test_poster_uses_supplied_art_and_fills_every_printed_panel():
 ])
 def test_uk_schedule(utc, expected):
     assert _due_diary_month(datetime.fromisoformat(utc).replace(tzinfo=timezone.utc)) == expected
+
+
+@pytest.fixture(autouse=True)
+def isolate_ratings(tmp_path, monkeypatch):
+    monkeypatch.setattr("hll_ratings.DB_PATH", tmp_path / "ratings.db")
 
 
 def publisher():
@@ -129,7 +135,8 @@ def test_command_posts_here_and_scheduler_sends_fresh_results_once_in_target_cha
             interaction.response.defer.assert_awaited_once_with(thinking=True)
             preview = interaction.followup.send.await_args.kwargs
             assert "Month in progress" in preview["content"]
-            assert preview["file"].filename == "7dr-diaryboard-2026-12.png"
+            assert [f.filename for f in preview["files"]] == ["7dr-diaryboard-2026-12.png", "7dr-diaryboard-2026-12-page-2.png"]
+            assert "No HLL Records ratings" in preview["content"]
             assert not preview.get("ephemeral")
             cog.bot.get_channel.assert_not_called()
             assert cog._state == {}
@@ -144,7 +151,7 @@ def test_command_posts_here_and_scheduler_sends_fresh_results_once_in_target_cha
             final = channel.send.await_args.kwargs
             assert "Month in progress" not in final["content"]
             assert "4 of 4" in final["content"]
-            assert final["file"].filename == "7dr-diaryboard-2026-12.png"
+            assert [f.filename for f in final["files"]] == [f.filename for f in preview["files"]]
             assert cog._state["diary_boards"]["2026-12"] == {
                 "message_id": 987, "channel_id": DIARYBOARD_CHANNEL_ID, "final": True
             }
@@ -158,6 +165,18 @@ def test_command_posts_here_and_scheduler_sends_fresh_results_once_in_target_cha
             post.edit.assert_not_awaited()
             channel.send.assert_awaited_once()
             cog._save_state.assert_called_once()
+    asyncio.run(run())
+
+
+def test_ratings_failure_still_sends_war_diary_page():
+    async def run():
+        cog, channel, _ = publisher()
+        with patch("cogs.wardiary.render_poster", return_value=b"image"), patch(
+            "hll_ratings.standings", side_effect=OSError("offline")
+        ):
+            await cog._publish_diaryboard(date(2026, 12, 1))
+        assert len(channel.send.await_args.kwargs["files"]) == 1
+        assert "temporarily unavailable" in channel.send.await_args.kwargs["content"]
     asyncio.run(run())
 
 

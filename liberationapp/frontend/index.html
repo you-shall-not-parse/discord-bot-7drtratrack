@@ -9,8 +9,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/app.css?v=23">
-  <script defer src="/assets/app.js?v=21"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=24">
+  <script defer src="/assets/app.js?v=22"></script>
+  <script defer src="/assets/ratings.js?v=1"></script>
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -54,6 +55,8 @@
         <button class="tab" data-view="statistics">High Scores</button>
         <button class="tab" data-view="all-time-leaderboard">All-time leaderboard</button>
         <button class="tab" data-view="leaderboard-2027">2027 leaderboard</button>
+        <button class="tab" data-view="global-ratings">Global Ratings</button>
+        <button class="tab" data-view="player-progression">Player Progression</button>
         <button class="tab" data-view="directory">HLLV names</button>
         <button class="tab" data-view="building-inspectors">Registered Building Inspectors</button>
         <button class="tab" data-view="scorecards">Recon scorecards</button>
@@ -141,6 +144,36 @@
       <div class="subsection-heading"><h3>7DR player leaderboard</h3><span id="war-2027-coverage">Waiting for match stats</span></div>
       <p id="war-2027-status" class="muted-copy">Completed matches linked in the War Diary. Ranked by raw kills.</p>
       <div id="war-2027-leaderboard"></div>
+    </section>
+
+    <section id="global-ratings" class="dashboard-view" hidden>
+      <div class="section-heading"><div><p class="eyebrow">HLL RECORDS · 7DR</p><h2>Global ratings</h2></div><p>Ratings across tracked Hell Let Loose servers. Select a player to see their history. Global rank is for infantry kills.</p></div>
+      <p id="ratings-status" class="muted-copy" role="status">Loading ratings…</p>
+      <div id="ratings-body" hidden>
+        <div id="ratings-summary" class="rating-summary"></div>
+        <div class="subsection-heading"><h3>Most improved</h3><span id="ratings-period"></span></div>
+        <div id="ratings-awards" class="leaderboard-grid"></div>
+        <div class="subsection-heading"><h3>Player ratings</h3><span id="ratings-count"></span></div>
+        <div class="rating-controls">
+          <label>Find a player<input type="search" id="ratings-search" autocomplete="off" placeholder="Service name"></label>
+          <label>Infantry status<select id="ratings-status-filter"><option value="">All players</option><option value="ranked">Ranked</option><option value="calibrating">Calibrating</option><option value="inactive">Inactive</option><option value="unrated">Unrated</option></select></label>
+        </div>
+        <div id="ratings-table"></div>
+        <p class="muted-copy">Monthly changes use the previous month’s closing rating or the first available reading this month. The 14-day change comes directly from HLL Records. A dash means unavailable.</p>
+      </div>
+    </section>
+
+    <section id="player-progression" class="dashboard-view" hidden>
+      <div class="section-heading"><div><p class="eyebrow">HLL RECORDS · DAILY HISTORY</p><h2>Player progression</h2></div><p>Follow a player or the 7DR average over time. Only saved daily ratings are shown. A lower global rank is better.</p></div>
+      <p id="progress-status" class="muted-copy" role="status">Loading history…</p>
+      <div id="progress-body" hidden>
+        <div class="rating-controls">
+          <label>Player<select id="progress-player"></select></label>
+          <label>Metric<select id="progress-metric"><option value="hscore">H-Score</option><option value="elo">Infantry Kill ELO</option><option value="rank">Global infantry rank</option><option value="impact">Win impact</option></select></label>
+          <label>Period<select id="progress-range"><option value="all">All history</option><option value="month">This month</option><option value="previous">Previous month</option><option value="year">This year</option></select></label>
+        </div>
+        <div id="progress-results"></div>
+      </div>
     </section>
 
     <section id="statistics" class="dashboard-view" hidden>
