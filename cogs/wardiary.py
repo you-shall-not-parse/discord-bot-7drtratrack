@@ -1357,13 +1357,16 @@ class WarDiaryCog(commands.Cog):
 					backfill = cached and ("combat" not in previous["rows"][0] or
 					                       (archive and (rerouted or previous.get("error")) and
 					                        any(row.get(key) is None for row in previous["rows"] for key in SCORES)))
-					if archive and not backfill:
+					# Older exports were cached before weapon breakdowns were collected.
+					weapon_backfill = cached and "weapons" not in previous["rows"][0]
+					first_weapon_attempt = weapon_backfill and not previous.get("weapons_attempted")
+					if archive and not (backfill or first_weapon_attempt or (weapon_backfill and previous.get("error"))):
 						continue
 					try:
 						age = (_utcnow() - datetime.fromisoformat(previous["attempted_at"])).total_seconds()
 						first_backfill = backfill and not previous.get("score_attempted")
 						retry_after = 900 if previous.get("error") and not archive else 86400
-						if not rerouted and not first_backfill and age < retry_after:
+						if not rerouted and not first_backfill and not first_weapon_attempt and age < retry_after:
 							continue
 					except (KeyError, ValueError, TypeError):
 						pass
@@ -1377,6 +1380,7 @@ class WarDiaryCog(commands.Cog):
 						updated = {**previous, "attempted_at": now, "error": str(exc)[:200]}
 						log.warning("War Diary stats import failed for %s: %s", target, exc)
 					updated["attempted_source"] = target
+					updated["weapons_attempted"] = True
 					if backfill:
 						updated["score_attempted"] = True
 					atomic_json_dump(STATS_STATE_PATH, {**self._stats_imports, source: updated})
@@ -1388,7 +1392,7 @@ class WarDiaryCog(commands.Cog):
 	async def before_import_match_stats(self) -> None:
 		await self.bot.wait_until_ready()
 
-	def get_kills_leaderboard(self) -> dict[str, Any]:
+	def get_kills_leaderboard(self, *, year: int | None = None) -> dict[str, Any]:
 		from clan_t17_lookup import CLAN_T17_MAP_FILE
 		from cogs.t17_role_vips import ROLE_NAME as BASIC_TRAINED_ROLE
 		from config import MAIN_GUILD_ID
@@ -1405,7 +1409,7 @@ class WarDiaryCog(commands.Cog):
 					known_ids.add(player_id)
 		except (OSError, ValueError, AttributeError):
 			pass
-		return leaderboard(self._get_match_records(), getattr(self, "_stats_imports", {}), known_ids)
+		return leaderboard(self._get_match_records(), getattr(self, "_stats_imports", {}), known_ids, year=year)
 
 	@commands.Cog.listener()
 	async def on_ready(self) -> None:

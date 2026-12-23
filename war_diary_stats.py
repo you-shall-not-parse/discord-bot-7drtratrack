@@ -1,4 +1,6 @@
 """Cached raw-kill totals from completed public match exports."""
+from collections import Counter, defaultdict
+from datetime import datetime
 import ipaddress
 import json
 import re
@@ -71,6 +73,19 @@ class PublicResolver(DefaultResolver):
         return records
 
 
+def weapon_counts(raw):
+    if not isinstance(raw, dict):
+        return None
+    counts = Counter()
+    for label, count in raw.items():
+        if not isinstance(label, str) or type(count) is not int or count <= 0:
+            continue
+        name = " ".join(label.split()).upper()
+        if name not in {"", "UNKNOWN", "UNKNOWN WEAPON", "NONE", "N/A", "NULL"}:
+            counts[name] += count
+    return dict(counts)
+
+
 def parse_export(payload, source):
     if not isinstance(payload, dict) or payload.get("failed") or payload.get("rosterComplete") is False:
         raise ValueError("Invalid or incomplete stats export")
@@ -97,7 +112,8 @@ def parse_export(payload, source):
             raise ValueError("Invalid player totals")
         scores = {key: player[key] if type(player.get(key)) is int else None for key in SCORES}
         rows.append(dict(player_id=identity, name=str(player.get("player") or "Unknown player"),
-                         kills=values[0], deaths=values[1], seconds=values[2], **scores))
+                         kills=values[0], deaths=values[1], seconds=values[2],
+                         weapons=weapon_counts(player.get("weapons")), **scores))
     return rows
 
 
@@ -148,18 +164,18 @@ def sources(records, *, cached_imports=None):
 
 
 def enrich_archive(previous, rows):
-    """Fill missing scores by player ID without changing archived match totals."""
+    """Fill missing stats by player ID without changing archived match totals."""
     by_id = {row["player_id"].casefold(): row for row in rows}
     enriched = []
     for old in previous:
         new = by_id.get(old["player_id"].casefold(), {})
         row = old.copy()
-        for key in SCORES:
+        for key in (*SCORES, "weapons"):
             if row.get(key) is None and new.get(key) is not None:
                 row[key] = new[key]
         enriched.append(row)
     if enriched == previous:
-        raise ValueError("No missing scores recovered for archived players")
+        raise ValueError("No missing stats recovered for archived players")
     return enriched
 
 
@@ -167,13 +183,37 @@ def clan_tag(name):
     return bool(re.search(r"(?i)(?<![a-z0-9])7dr(?![a-z0-9])", name) or re.sub(r"[^a-z0-9]", "", name.lower()).startswith("7dr"))
 
 
-def leaderboard(records, imports, known_ids=(), *, clan_only=True):
+def match_year(record):
+    date = str(record.get("match_date") or "").strip()
+    for fmt in ("%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(date, fmt).year
+        except ValueError:
+            continue
+    return None
+
+
+def top_weapons(weapons, totals):
+    result = []
+    ranked = sorted(weapons.items(), key=lambda item: (-item[1].total(), item[0]))
+    for name, players in ranked[:5]:
+        leaders = sorted(players, key=lambda pid: (-players[pid], totals[pid]["name"].casefold(), pid))
+        result.append(dict(name=name, kills=players.total(), leaders=[
+            dict(name=totals[pid]["name"], kills=players[pid]) for pid in leaders[:5]
+        ]))
+    return result
+
+
+def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None):
+    if year is not None:
+        records = [record for record in records if match_year(record) == year]
     linked = sources(records, cached_imports=imports)
     valid = [source for source, entries in linked.items() if len(entries) == 1 and imports.get(source, {}).get("updated_at")]
     ids = set(known_ids)
     for source in valid:
         ids.update(row["player_id"] for row in imports[source]["rows"] if clan_tag(row["name"]))
     totals = {}
+    weapons = defaultdict(Counter)
     for source in sorted(valid, key=lambda item: imports[item]["updated_at"]):
         for row in imports[source]["rows"]:
             if clan_only and row["player_id"] not in ids:
@@ -181,6 +221,8 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True):
             total = totals.setdefault(row["player_id"], dict(player_id=row["player_id"], name=row["name"], kills=0, deaths=0, matches=0, seconds=0,
                                                             score_matches=dict.fromkeys(SCORES, 0)))
             total["name"] = row["name"]
+            for weapon, count in (row.get("weapons") or {}).items():
+                weapons[weapon][row["player_id"]] += count
             for key in ("kills", "deaths", "seconds"):
                 total[key] += row[key]
             for key in SCORES:
@@ -199,6 +241,8 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True):
         for key in SCORES:
             row.setdefault(key, None)
     return dict(rows=rows, recorded=len(records), imported=len(valid),
+                top_weapons=top_weapons(weapons, totals),
+                weapon_kills=sum(counts.total() for counts in weapons.values()),
                 missing_links=sum(not record.get("stats_link") for record in records),
                 unsupported_links=sum(bool(record.get("stats_link")) for record in records) - sum(len(entries) for entries in linked.values()),
                 duplicate_links=sum(len(entries) for entries in linked.values() if len(entries) > 1),

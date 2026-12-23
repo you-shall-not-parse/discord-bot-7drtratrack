@@ -94,6 +94,65 @@ def test_score_totals_and_missing_data():
     assert row["kills_per_minute"] == 1.2
 
 
+def test_weapons_rank_by_7dr_kills_and_limit_players_and_weapons():
+    source = source_url(match()["stats_link"])
+    players = [
+        dict(player_id=str(i), player=f"[7DR] Player {i}", kills=40, deaths=3, time_seconds=600,
+             weapons={"M1  Garand": i, " m1 garand ": 1, "MG42": 3, "MP40": 2,
+                      "STG44": 2, "PIAT": 1, "THOMPSON": 1, "UNKNOWN": 4,
+                      "invalid": -1, "bad": True, "other": "50"})
+        for i in range(1, 7)
+    ]
+    players.append(dict(players[0], player_id="enemy", player="Opponent", weapons={"PIAT": 40}))
+    rows = parse_export(export(players=players), source)
+    board = leaderboard([match()], {source: dict(updated_at="2027", rows=rows)})
+    assert board["weapon_kills"] == 81
+    assert [w["name"] for w in board["top_weapons"]] == ["M1 GARAND", "MG42", "MP40", "STG44", "PIAT"]
+    best = board["top_weapons"][0]
+    assert best["kills"] == 27
+    assert [p["kills"] for p in best["leaders"]] == [7, 6, 5, 4, 3]
+
+
+def test_2027_uses_played_date_and_aggregates_weapons_across_matches():
+    records, imports = [], {}
+    for game, date in enumerate(["31/12/26", "01/01/27", "31/12/2027", "01/01/28", "invalid"], 10):
+        link = f"https://stats.example.com/games/{game}"
+        records.append({**match(), "stats_link": link, "match_date": date})
+        payload = export(identity=game)
+        payload["result"]["player_stats"][0].update(weapons={"MG42": 2}, combat=30)
+        imports[source_url(link)] = dict(updated_at="2028-01-02", rows=parse_export(payload, source_url(link)))
+    cog, _, _, _ = make_editor()
+    cog._get_match_records = lambda: records
+    cog._stats_imports = imports
+    payload = FrontlineWeb._war_diary_payload(cog)
+    annual = payload["leaderboard_2027"]
+    assert annual["recorded"] == annual["imported"] == 2
+    assert annual["rows"][0]["kills"] == 24
+    assert annual["rows"][0]["combat"] == 60
+    assert annual["top_weapons"][0]["leaders"][0]["kills"] == 4
+    assert payload["kills_leaderboard"]["weapon_kills"] == 10
+    assert leaderboard(records, imports, year=2029)["top_weapons"] == []
+
+
+def test_weapon_backfill_enriches_scored_archive_only_once():
+    async def run():
+        cog, _, _, _ = make_editor()
+        link = "https://frostbite.bifrostgaming.com/hll/foy/4460b888-bcc1-544b-97f5-fe7c7dfd224b"
+        cog._get_match_records()[0]["stats_link"] = link
+        old = dict(player_id="one", name="[7DR] Rat", kills=5, deaths=1, seconds=60,
+                   combat=54, offense=0, defense=4, support=2)
+        source = link + "/crcon"
+        cog._stats_imports = {source: dict(rows=[old], updated_at="2026", attempted_at="2026-01-01T00:00:00+00:00",
+                                           attempted_source=source_url(link), score_attempted=True)}
+        new = dict(old, combat=99, kills=10, weapons={"MG42": 4})
+        with patch("war_diary_stats.fetch_export", new=AsyncMock(return_value=[new])) as fetch, patch("cogs.wardiary.atomic_json_dump"):
+            await cog.import_match_stats()
+            await cog.import_match_stats()
+            fetch.assert_awaited_once()
+        assert cog._stats_imports[source]["rows"] == [{**old, "weapons": {"MG42": 4}}]
+    asyncio.run(run())
+
+
 def test_bifrost_exports_backfill_and_never_count_twice():
     from war_diary_stats import sources
     from deploy.check_7dr import audit_matches
@@ -409,7 +468,7 @@ def test_saved_matches_use_only_basic_trained_or_clan_tags(tmp_path, monkeypatch
 def test_website_war_diary_includes_the_same_cached_leaderboard():
     cog, _, _, _ = make_editor()
     source, saved = imported()
-    cog.get_kills_leaderboard = lambda: leaderboard(cog._get_match_records(), {source: saved})
+    cog.get_kills_leaderboard = lambda **kw: leaderboard(cog._get_match_records(), {source: saved}, **kw)
     payload = FrontlineWeb._war_diary_payload(cog)
     assert payload["kills_leaderboard"]["rows"][0]["kills"] == 12
     assert payload["kills_leaderboard"]["imported"] == 1

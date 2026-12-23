@@ -1,7 +1,10 @@
-const VIEWS = new Set(["overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
+const VIEWS = new Set(["overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
 const requestedView = location.hash.replace(/^#/, "");
 const state = { data: null, view: VIEWS.has(requestedView) ? requestedView : "overview", eventLayout: "list" };
-const warLeaderboardSort = { key: "kills", direction: "desc" };
+const warBoards = [
+  { prefix: "war-kills", field: "kills_leaderboard", sort: { key: "kills", direction: "desc" } },
+  { prefix: "war-2027", field: "leaderboard_2027", sort: { key: "kills", direction: "desc" } }
+];
 const WAR_LEADERBOARD_COLUMNS = [
   ["rank", "Rank"], ["name", "Player"], ["kills", "Kills"], ["deaths", "Deaths"],
   ["kd", "K/D"], ["kills_per_minute", "KPM"], ["combat", "Combat"],
@@ -124,7 +127,7 @@ function render() {
   renderTrainees();
   renderEvents();
   renderWarDiary();
-  renderWarDiaryLeaderboard();
+  warBoards.forEach(renderWarDiaryLeaderboard);
   renderHighlights();
   renderLeaderboards();
   applyMapBackgrounds();
@@ -407,16 +410,33 @@ function renderWarDiary() {
   $("#map-records").innerHTML = mapTable(diary.map_sides || []);
 }
 
-function renderWarDiaryLeaderboard() {
-  const diary = state.data.war_diary;
-  const board = diary.kills_leaderboard || { rows: [], recorded: 0, imported: 0 };
-  $("#war-kills-coverage").textContent = `${board.imported}/${board.recorded} matches imported`;
+function renderWeapons(container, board) {
+  const weapons = board.top_weapons || [];
+  container.hidden = !board.rows.length;
+  const kills = board.rows.reduce((sum, row) => sum + row.kills, 0);
+  const recorded = board.weapon_kills || 0;
+  const number = value => value.toLocaleString("en-GB");
+  container.innerHTML = `
+    <div class="subsection-heading"><h3>Top weapons</h3><span>${number(recorded)} of ${number(kills)} kills attributed</span></div>
+    ${weapons.length ? `<div class="weapon-grid">${weapons.map((weapon, index) => `
+      <article class="leader-card">
+        <span class="card-kicker">#${index + 1} &middot; ${number(weapon.kills)} kills</span>
+        <h3>${escapeHtml(weapon.name)}</h3>
+        <ol>${weapon.leaders.map(player => `<li><span title="${escapeHtml(player.name)}">${escapeHtml(player.name)}</span><strong>${number(player.kills)}</strong></li>`).join("")}</ol>
+      </article>`).join("")}</div>` : '<p class="muted-copy">No weapon kills recorded yet.</p>'}`;
+}
+
+function renderWarDiaryLeaderboard({ prefix, field, sort: warLeaderboardSort }) {
+  const board = state.data.war_diary[field] || { rows: [], recorded: 0, imported: 0 };
+  renderWeapons($(`#${prefix}-weapons`), board);
+  $(`#${prefix}-coverage`).textContent = `${board.imported}/${board.recorded} matches imported`;
   const gaps = [
     [board.missing_links, "missing links"], [board.unsupported_links, "unsupported links"],
     [board.duplicate_links, "duplicate links"], [board.failed, "failed imports"],
     [board.pending, "awaiting import"], [board.stale, "using older stats"]
   ].filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
-  $("#war-kills-status").textContent = `Ranked by kills. KPM is kills per minute played. Scores are cumulative. * Partial total. A dash means unavailable.${gaps.length ? ` Coverage: ${gaps.join(" · ")}.` : ""}`;
+  const partial = board.rows.some(row => Object.values(row.score_matches || {}).some(count => count > 0 && count < row.matches));
+  $(`#${prefix}-status`).textContent = `Ranked by kills. KPM is kills per minute played. Scores are cumulative.${partial ? " * Partial total." : ""} A dash means unavailable.${gaps.length ? ` Coverage: ${gaps.join(" · ")}.` : ""}`;
   const rows = [...board.rows].sort((left, right) => {
     const a = left[warLeaderboardSort.key], b = right[warLeaderboardSort.key];
     // Missing values stay at the bottom in either direction.
@@ -447,20 +467,23 @@ function renderWarDiaryLeaderboard() {
     });
     return `<tr>${cells.join("")}</tr>`;
   }).join("");
-  $("#war-kills-leaderboard").innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>` : emptyState("No 7DR player stats imported yet. Match-specific stats links are required in the War Diary.");
+  $(`#${prefix}-leaderboard`).innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>` : emptyState(field === "leaderboard_2027" && !board.recorded ? "The 2027 leaderboard starts with the first War Diary match played in 2027." : "No 7DR player stats imported yet. Match-specific stats links are required in the War Diary.");
 }
 
-$("#war-kills-leaderboard").addEventListener("click", event => {
-  const button = event.target.closest("button[data-war-sort]");
-  if (!button) return;
-  const key = button.dataset.warSort;
-  if (!WAR_LEADERBOARD_COLUMNS.some(([column]) => column === key)) return;
-  warLeaderboardSort.direction = key === warLeaderboardSort.key
-    ? warLeaderboardSort.direction === "asc" ? "desc" : "asc"
-    : ["rank", "name"].includes(key) ? "asc" : "desc";
-  warLeaderboardSort.key = key;
-  renderWarDiaryLeaderboard();
-  $("#war-kills-leaderboard").querySelector(`[data-war-sort="${key}"]`).focus({ preventScroll: true });
+warBoards.forEach(config => {
+  const { prefix, sort: warLeaderboardSort } = config;
+  $(`#${prefix}-leaderboard`).addEventListener("click", event => {
+    const button = event.target.closest("button[data-war-sort]");
+    if (!button) return;
+    const key = button.dataset.warSort;
+    if (!WAR_LEADERBOARD_COLUMNS.some(([column]) => column === key)) return;
+    warLeaderboardSort.direction = key === warLeaderboardSort.key
+      ? warLeaderboardSort.direction === "asc" ? "desc" : "asc"
+      : ["rank", "name"].includes(key) ? "asc" : "desc";
+    warLeaderboardSort.key = key;
+    renderWarDiaryLeaderboard(config);
+    $(`#${prefix}-leaderboard`).querySelector(`[data-war-sort="${key}"]`).focus({ preventScroll: true });
+  });
 });
 
 function renderHighlights() {

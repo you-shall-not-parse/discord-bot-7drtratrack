@@ -1168,6 +1168,7 @@ class FrontlineWeb:
                 "map_sides": [],
                 "recent": [],
                 "kills_leaderboard": {"rows": [], "recorded": 0, "imported": 0},
+                "leaderboard_2027": {"rows": [], "recorded": 0, "imported": 0},
             }
 
         from cogs.wardiary import HOME_CLAN_NAME, WAR_DIARY_MAP_IMAGE_FILES, _normalize_stats_link
@@ -1299,6 +1300,7 @@ class FrontlineWeb:
             "map_sides": map_side_rows,
             "recent": matches,
             "kills_leaderboard": cog.get_kills_leaderboard() if callable(getattr(cog, "get_kills_leaderboard", None)) else {"rows": [], "recorded": len(matches), "imported": 0},
+            "leaderboard_2027": cog.get_kills_leaderboard(year=2027) if callable(getattr(cog, "get_kills_leaderboard", None)) else {"rows": [], "recorded": 0, "imported": 0},
         }
 
     @staticmethod

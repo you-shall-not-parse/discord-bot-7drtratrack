@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/app.css?v=22">
-  <script defer src="/assets/app.js?v=20"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=23">
+  <script defer src="/assets/app.js?v=21"></script>
 </head>
 <body>
   <div class="grain" aria-hidden="true"></div>
@@ -53,6 +53,7 @@
         <button class="tab" data-view="highlights">Highlights <span id="highlight-count">—</span></button>
         <button class="tab" data-view="statistics">High Scores</button>
         <button class="tab" data-view="all-time-leaderboard">All-time leaderboard</button>
+        <button class="tab" data-view="leaderboard-2027">2027 leaderboard</button>
         <button class="tab" data-view="directory">HLLV names</button>
         <button class="tab" data-view="building-inspectors">Registered Building Inspectors</button>
         <button class="tab" data-view="scorecards">Recon scorecards</button>
@@ -128,9 +129,18 @@
 
     <section id="all-time-leaderboard" class="dashboard-view" hidden>
       <div class="section-heading"><div><p class="eyebrow">MATCH RECORDS</p><h2>All-time leaderboard</h2></div><p>7DR player totals from completed matches linked in the War Diary.</p></div>
+      <div id="war-kills-weapons" hidden></div>
       <div class="subsection-heading"><h3>7DR player leaderboard</h3><span id="war-kills-coverage">Waiting for match stats</span></div>
       <p id="war-kills-status" class="muted-copy">Completed matches linked in the War Diary. Ranked by raw kills.</p>
       <div id="war-kills-leaderboard"></div>
+    </section>
+
+    <section id="leaderboard-2027" class="dashboard-view" hidden>
+      <div class="section-heading"><div><p class="eyebrow">MATCH RECORDS</p><h2>2027 leaderboard</h2></div><p>Completed War Diary matches played from 1 January to 31 December 2027.</p></div>
+      <div id="war-2027-weapons" hidden></div>
+      <div class="subsection-heading"><h3>7DR player leaderboard</h3><span id="war-2027-coverage">Waiting for match stats</span></div>
+      <p id="war-2027-status" class="muted-copy">Completed matches linked in the War Diary. Ranked by raw kills.</p>
+      <div id="war-2027-leaderboard"></div>
     </section>
 
     <section id="statistics" class="dashboard-view" hidden>

@@ -169,6 +169,12 @@ a.match-date:hover { color: var(--olive); }
 .leaderboard-group + .leaderboard-group { margin-top: 55px; }
 .leaderboard-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .leader-card { min-height: 0; }
+.weapon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap: 12px; }
+.weapon-grid .leader-card { padding: 16px; }
+.weapon-grid .leader-card h3 { font-size: 19px; overflow-wrap: anywhere; }
+.weapon-grid ol { counter-reset: weapon-rank; }
+.weapon-grid li { counter-increment: weapon-rank; }
+.weapon-grid li span::before { content: counter(weapon-rank) ". "; color: var(--orange); }
 .leader-card ol { list-style-position: inside; padding: 0; margin: 18px 0 0; }
 .leader-card li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .leader-card li::marker { color: var(--orange); }
