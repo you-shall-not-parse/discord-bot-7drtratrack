@@ -320,7 +320,7 @@ Rules and notes: This cog has important nuance. Short LOAs are one-off, daily, o
 
 ### Monthly Desert Rat poster
 
-Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to appear. Choose a recorded month from the suggestions or type a month and year. Each run posts a new public copy in that channel. The current month is labelled in progress. Manual copies leave scheduled delivery unchanged. The bot needs View Channel, Send Messages and Attach Files.
+Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to appear. Both pages are included by default. Use `/diaryboard month:Dec 2026 page2:False` to post just the War Diary page for that run. Choose a recorded month from the suggestions or type a month and year. Each run posts a new public copy in that channel. The current month is labelled in progress. Manual copies leave scheduled delivery unchanged. The bot needs View Channel, Send Messages and Attach Files.
 
 At 09:00 UK time on the first day of each month, the bot posts the previous calendar month's results in [the results channel](https://discord.com/channels/1097913605082579024/1097984095411253279), starting with December 2026 on 1 January 2027. It checks again on startup and daily if the post failed or no player stats were available. Keep the scheduled delivery records in `wardiary_state.json` when migrating the bot to avoid duplicate posts.
 

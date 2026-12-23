@@ -168,6 +168,25 @@ def test_command_posts_here_and_scheduler_sends_fresh_results_once_in_target_cha
     asyncio.run(run())
 
 
+def test_manual_page_one_only_skips_ratings_and_leaves_schedule_untouched():
+    cog, channel, _ = publisher()
+    interaction = SimpleNamespace(response=AsyncMock(), followup=AsyncMock())
+    option = WarDiaryCog.diaryboard.get_parameter("page2")
+    assert option.type == discord.AppCommandOptionType.boolean and not option.required
+    with patch("cogs.wardiary.render_poster", return_value=b"image"), patch(
+        "cogs.wardiary._utcnow", return_value=datetime(2026, 12, 23, tzinfo=timezone.utc)
+    ), patch("hll_ratings.standings") as standings, patch("cogs.wardiary.render_ratings_poster") as render:
+        asyncio.run(WarDiaryCog.diaryboard.callback(cog, interaction, "Dec 2026", page2=False))
+    standings.assert_not_called()
+    render.assert_not_called()
+    preview = interaction.followup.send.await_args.kwargs
+    assert [f.filename for f in preview["files"]] == ["7dr-diaryboard-2026-12.png"]
+    assert "Month in progress" in preview["content"]
+    assert "Page 2" not in preview["content"] and "HLL Records" not in preview["content"]
+    channel.send.assert_not_awaited()
+    assert cog._state == {}
+
+
 def test_ratings_failure_still_sends_war_diary_page():
     async def run():
         cog, channel, _ = publisher()

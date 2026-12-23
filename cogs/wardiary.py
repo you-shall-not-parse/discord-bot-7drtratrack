@@ -2041,28 +2041,31 @@ class WarDiaryCog(commands.Cog):
 			message = "Discord could not complete this correction. Check the bot's thread and message permissions."
 		await interaction.followup.send(message, ephemeral=True)
 
-	async def _send_diaryboard(self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]]) -> discord.Message:
+	async def _send_diaryboard(
+		self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]], *, page2: bool = True
+	) -> discord.Message:
 		"""Send an independent copy, leaving scheduled delivery tracking to the scheduler."""
 		png = await asyncio.to_thread(render_poster, period, board)
 		content = caption(period, board)
 		if period == _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date().replace(day=1):
 			content += "\nMonth in progress. These results are provisional."
 		pages = [(png, "7DR War Diary")]
-		try:
-			ratings = await asyncio.to_thread(hll_ratings.standings, period)
-			second = await asyncio.to_thread(render_ratings_poster, period, ratings)
-			pages.append((second, "7DR global HLL Records awards"))
-			if ratings["day"]:
-				content += f"\nPage 2 · HLL Records standings on {ratings['day']}."
-				if ratings["baseline"]:
-					content += f" Gains use the first available rating from {ratings['baseline']}."
+		if page2:
+			try:
+				ratings = await asyncio.to_thread(hll_ratings.standings, period)
+				second = await asyncio.to_thread(render_ratings_poster, period, ratings)
+				pages.append((second, "7DR global HLL Records awards"))
+				if ratings["day"]:
+					content += f"\nPage 2 · HLL Records standings on {ratings['day']}."
+					if ratings["baseline"]:
+						content += f" Gains use the first available rating from {ratings['baseline']}."
+					else:
+						content += " Gains need a second daily reading."
 				else:
-					content += " Gains need a second daily reading."
-			else:
-				content += "\nPage 2 · No HLL Records ratings were saved for this month."
-		except Exception:
-			log.exception("Could not prepare the ratings page for %s", period)
-			content += "\nThe HLL Records page is temporarily unavailable."
+					content += "\nPage 2 · No HLL Records ratings were saved for this month."
+			except Exception:
+				log.exception("Could not prepare the ratings page for %s", period)
+				content += "\nThe HLL Records page is temporarily unavailable."
 		with ExitStack() as stack:
 			files = []
 			for index, (image, title) in enumerate(pages, 1):
@@ -2109,8 +2112,9 @@ class WarDiaryCog(commands.Cog):
 
 	@app_commands.command(name="diaryboard", description="Post a copy of a monthly 7DR War Diary poster in this channel.")
 	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
-	@app_commands.describe(month="Choose a calendar month, for example Dec 2026.")
-	async def diaryboard(self, interaction: discord.Interaction, month: str) -> None:
+	@app_commands.describe(month="Choose a calendar month, for example Dec 2026.",
+	                       page2="Include the HLL Records ratings page (default True).")
+	async def diaryboard(self, interaction: discord.Interaction, month: str, page2: bool = True) -> None:
 		today = _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date()
 		try:
 			period = parse_month(month)
@@ -2128,7 +2132,7 @@ class WarDiaryCog(commands.Cog):
 			return
 		await interaction.response.defer(thinking=True)
 		try:
-			await self._send_diaryboard(period, board, interaction.followup.send)
+			await self._send_diaryboard(period, board, interaction.followup.send, page2=page2)
 			return
 		except discord.HTTPException:
 			log.exception("Discord rejected the War Diary poster")
