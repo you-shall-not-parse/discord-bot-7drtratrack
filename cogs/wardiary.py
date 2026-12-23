@@ -7,19 +7,22 @@ import logging
 import os
 import re
 import socket
+from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from state_io import atomic_json_dump
 
-from config.common import CLAN_NAMES_PATH, SCOREBOARD_FONT_PATH
+from config.common import CLAN_NAMES_PATH, MAIN_GUILD_ID, SCOREBOARD_FONT_PATH
 from config.hll_API_config import bifrost_stats_host, retired_stats_host
 from data_paths import data_path
+from diary_board import caption, month_label, month_options, parse_month, render_poster
 
 
 log = logging.getLogger(__name__)
@@ -34,6 +37,8 @@ ALLOWED_ROLE_IDS: list[int] = [1213495462632361994, 1097946543065137183, 1097946
 
 # Target Discord forum channel where war diary posts should live.
 WAR_DIARY_FORUM_CHANNEL_ID: int = 1489703502426018002
+DIARYBOARD_CHANNEL_ID = 1097984095411253279
+DIARYBOARD_TIME = time(9, tzinfo=ZoneInfo("Europe/London"))
 
 # Companion channel where each submitted result gets a discussion thread.
 EVENT_REVIEW_CHANNEL_ID: int = 1116768642017796146
@@ -160,6 +165,14 @@ def _safe_int(value: Any) -> Optional[int]:
 
 def _utcnow() -> datetime:
 	return datetime.now(timezone.utc)
+
+
+def _due_diary_month(now: datetime) -> date | None:
+	"""The first automatic issue is December 2026, due on 1 January 2027."""
+	local = now.astimezone(DIARYBOARD_TIME.tzinfo)
+	if local.year < 2027 or (local.day == 1 and local.hour < DIARYBOARD_TIME.hour):
+		return None
+	return (local.date().replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
 def _score_options() -> list[tuple[int, int]]:
@@ -785,6 +798,7 @@ class WarDiaryCog(commands.Cog):
 		self._state = self._load_state()
 		self._ensure_lock = asyncio.Lock()
 		self._match_lock = asyncio.Lock()
+		self._diaryboard_lock = asyncio.Lock()
 		self._background_cache: dict[str, bytes] = {}
 		self._missing_background_sources: set[str] = set()
 		try:
@@ -1319,9 +1333,11 @@ class WarDiaryCog(commands.Cog):
 	async def cog_load(self) -> None:
 		self.bot.add_view(WarDiaryMainView(self))
 		self.import_match_stats.start()
+		self.post_monthly_diaryboard.start()
 
 	async def cog_unload(self) -> None:
 		self.import_match_stats.cancel()
+		self.post_monthly_diaryboard.cancel()
 
 	@tasks.loop(minutes=5)
 	async def import_match_stats(self) -> None:
@@ -1392,10 +1408,9 @@ class WarDiaryCog(commands.Cog):
 	async def before_import_match_stats(self) -> None:
 		await self.bot.wait_until_ready()
 
-	def get_kills_leaderboard(self, *, year: int | None = None) -> dict[str, Any]:
+	def get_kills_leaderboard(self, *, year: int | None = None, month: int | None = None) -> dict[str, Any]:
 		from clan_t17_lookup import CLAN_T17_MAP_FILE
 		from cogs.t17_role_vips import ROLE_NAME as BASIC_TRAINED_ROLE
-		from config import MAIN_GUILD_ID
 		from war_diary_stats import leaderboard
 		known_ids = set()
 		try:
@@ -1409,7 +1424,7 @@ class WarDiaryCog(commands.Cog):
 					known_ids.add(player_id)
 		except (OSError, ValueError, AttributeError):
 			pass
-		return leaderboard(self._get_match_records(), getattr(self, "_stats_imports", {}), known_ids, year=year)
+		return leaderboard(self._get_match_records(), getattr(self, "_stats_imports", {}), known_ids, year=year, month=month)
 
 	@commands.Cog.listener()
 	async def on_ready(self) -> None:
@@ -2006,6 +2021,89 @@ class WarDiaryCog(commands.Cog):
 			log.exception("War Diary correction failed for %s", value)
 			message = "Discord could not complete this correction. Check the bot's thread and message permissions."
 		await interaction.followup.send(message, ephemeral=True)
+
+	async def _send_diaryboard(self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]]) -> discord.Message:
+		"""Send an independent copy, leaving scheduled delivery tracking to the scheduler."""
+		png = await asyncio.to_thread(render_poster, period, board)
+		content = caption(period, board)
+		if period == _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date().replace(day=1):
+			content += "\nMonth in progress. These results are provisional."
+		attachment = discord.File(io.BytesIO(png), filename=f"7dr-diaryboard-{period:%Y-%m}.png",
+		                          description=f"7DR War Diary top five players by category for {month_label(period)}")
+		with closing(attachment) as file:
+			return await send(content=content, file=file, allowed_mentions=discord.AllowedMentions.none())
+
+	async def _publish_diaryboard(self, period: date) -> None:
+		"""Only successful scheduled sends count towards monthly delivery."""
+		async with self._diaryboard_lock:
+			key = period.strftime("%Y-%m")
+			issues = self._state.setdefault("diary_boards", {})
+			previous = issues.get(key, {})
+			if previous.get("final") and previous.get("channel_id") == DIARYBOARD_CHANNEL_ID:
+				return
+			board = self.get_kills_leaderboard(year=period.year, month=period.month)
+			if not board["rows"]:
+				return
+			channel = self.bot.get_channel(DIARYBOARD_CHANNEL_ID) or await self.bot.fetch_channel(DIARYBOARD_CHANNEL_ID)
+			if not isinstance(channel, (discord.TextChannel, discord.Thread)) or channel.guild.id != MAIN_GUILD_ID:
+				raise RuntimeError("The War Diary poster channel is unavailable.")
+			message = await self._send_diaryboard(period, board, channel.send)
+			issues[key] = {"message_id": message.id, "channel_id": DIARYBOARD_CHANNEL_ID, "final": True}
+			if not self._save_state():
+				log.error("Posted %s diary board but could not save message ID %s", key, message.id)
+
+	@tasks.loop(time=DIARYBOARD_TIME)
+	async def post_monthly_diaryboard(self) -> None:
+		# Check daily so a failed send or missing import can recover after the 1st.
+		period = _due_diary_month(_utcnow())
+		if period is None:
+			return
+		try:
+			await self._publish_diaryboard(period)
+		except Exception:
+			log.exception("Could not publish the %s War Diary poster", month_label(period))
+
+	@post_monthly_diaryboard.before_loop
+	async def before_monthly_diaryboard(self) -> None:
+		await self.bot.wait_until_ready()
+		await self.post_monthly_diaryboard()  # Catch up after downtime.
+
+	@app_commands.command(name="diaryboard", description="Post a copy of a monthly 7DR War Diary poster in this channel.")
+	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+	@app_commands.describe(month="Choose a calendar month, for example Dec 2026.")
+	async def diaryboard(self, interaction: discord.Interaction, month: str) -> None:
+		today = _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date()
+		try:
+			period = parse_month(month)
+			if period > today:
+				raise ValueError("Choose this month or a previous month.")
+		except ValueError as exc:
+			await interaction.response.send_message(str(exc), ephemeral=True)
+			return
+		board = self.get_kills_leaderboard(year=period.year, month=period.month)
+		if not board["rows"]:
+			await interaction.response.send_message(
+				f"No imported 7DR player stats for {month_label(period)}. Check the War Diary match links.",
+				ephemeral=True,
+			)
+			return
+		await interaction.response.defer(thinking=True)
+		try:
+			await self._send_diaryboard(period, board, interaction.followup.send)
+			return
+		except discord.HTTPException:
+			log.exception("Discord rejected the War Diary poster")
+			reply = "Could not publish the poster. Check the bot’s channel and file permissions."
+		except (OSError, ValueError, RuntimeError):
+			log.exception("Could not prepare the War Diary poster")
+			reply = "Could not prepare the poster. Check the bot logs, poster artwork and fonts."
+		await interaction.followup.send(reply)
+
+	@diaryboard.autocomplete("month")
+	async def diaryboard_months(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+		today = _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date()
+		return [app_commands.Choice(name=label, value=label)
+		        for label in month_options(self._get_match_records(), current, today)]
 
 	@app_commands.command(name="wardiary_leaderboard", description="Show 7DR kills from linked War Diary match stats.")
 	@app_commands.guild_only()

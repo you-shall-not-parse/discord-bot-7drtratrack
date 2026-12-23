@@ -185,6 +185,7 @@ cython_debug/
 .local-test-deps/
 
 # Private server backups and incomplete downloads
+output/diaryboard-*-preview.png
 backup-*.tar.gz*
 *.filepart
 oci-backups/

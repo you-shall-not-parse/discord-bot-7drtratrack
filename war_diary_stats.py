@@ -183,11 +183,11 @@ def clan_tag(name):
     return bool(re.search(r"(?i)(?<![a-z0-9])7dr(?![a-z0-9])", name) or re.sub(r"[^a-z0-9]", "", name.lower()).startswith("7dr"))
 
 
-def match_year(record):
+def match_date(record):
     date = str(record.get("match_date") or "").strip()
     for fmt in ("%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"):
         try:
-            return datetime.strptime(date, fmt).year
+            return datetime.strptime(date, fmt).date()
         except ValueError:
             continue
     return None
@@ -204,9 +204,12 @@ def top_weapons(weapons, totals):
     return result
 
 
-def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None):
+def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None, month=None):
+    if month is not None and year is None:
+        raise ValueError("A calendar month needs a year")
     if year is not None:
-        records = [record for record in records if match_year(record) == year]
+        records = [record for record in records if (played := match_date(record)) is not None
+                   and played.year == year and (month is None or played.month == month)]
     linked = sources(records, cached_imports=imports)
     valid = [source for source, entries in linked.items() if len(entries) == 1 and imports.get(source, {}).get("updated_at")]
     ids = set(known_ids)
@@ -221,6 +224,8 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None):
             total = totals.setdefault(row["player_id"], dict(player_id=row["player_id"], name=row["name"], kills=0, deaths=0, matches=0, seconds=0,
                                                             score_matches=dict.fromkeys(SCORES, 0)))
             total["name"] = row["name"]
+            if month is not None:
+                total["best_kills"] = max(total.get("best_kills", 0), row["kills"])
             for weapon, count in (row.get("weapons") or {}).items():
                 weapons[weapon][row["player_id"]] += count
             for key in ("kills", "deaths", "seconds"):

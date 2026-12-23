@@ -483,13 +483,15 @@ def test_new_slash_commands_register_and_stats_worker_stops_on_unload():
             await bot.add_cog(cog)
             serialized = {command.name: command.to_dict(bot.tree) for command in bot.tree.get_commands()}
             assert "wardiary_leaderboard" in serialized
+            from config import MAIN_GUILD_ID
+            poster = bot.tree.get_command("diaryboard", guild=discord.Object(id=MAIN_GUILD_ID))
+            assert poster.to_dict(bot.tree)["options"][0]["autocomplete"] is True
             options = serialized["wardiary_edit"]["options"]
             assert {"entry", "stats_link", "clear_stats_link", "result", "played_as"}.issubset({option["name"] for option in options})
             task = cog.import_match_stats.get_task()
+            monthly = cog.post_monthly_diaryboard.get_task()
             await bot.remove_cog("WarDiaryCog")
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.gather(task, monthly, return_exceptions=True)
             assert not cog.import_match_stats.is_running()
+            assert not cog.post_monthly_diaryboard.is_running()
     asyncio.run(run())

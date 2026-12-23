@@ -318,7 +318,19 @@ Rules and notes: This cog has important nuance. Short LOAs are one-off, daily, o
 
 ## `wardiary.py`
 
-The All-time leaderboard tab on the website and `/wardiary_leaderboard [page]` show the 7DR kills leaderboard. It adds raw kills (not kills plus assists), deaths, match counts, K/D, and kills per match from completed CRCON and Bifrost match exports. Players are grouped by their stable game player ID and included when a linked match identifies them with a 7DR tag or their T17 ID is in the main Discord server's stored `Basic Trained` mapping. Updated mappings apply to previously imported matches. Players who qualify through both their role and tag count once. An untagged, unmapped player is omitted until their ID can be identified. The importer checks every five minutes, refreshes CRCON results daily and retries failures after 15 minutes. Use a link to a specific match. Generic server pages cannot supply an export. Missing, unsupported, duplicated, failed, and stale links are counted visibly. A link assigned to multiple entries is excluded until corrected. Replacing a link or deleting an entry removes its old contribution immediately; replacement stats appear after import. The archive lives in `data/wardiary_stats_state.json` (or under `BOT_DATA_DIR`).
+### Monthly Desert Rat poster
+
+Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to appear. Choose a recorded month from the suggestions or type a month and year. Each run posts a new public copy in that channel. The current month is labelled in progress. Manual copies leave scheduled delivery unchanged. The bot needs View Channel, Send Messages and Attach Files.
+
+At 09:00 UK time on the first day of each month, the bot posts the previous calendar month's results in [the results channel](https://discord.com/channels/1097913605082579024/1097984095411253279), starting with December 2026 on 1 January 2027. It checks again on startup and daily if the post failed or no player stats were available. Keep the scheduled delivery records in `wardiary_state.json` when migrating the bot to avoid duplicate posts.
+
+The date played in the War Diary determines which games count. Each section ranks five distinct 7DR players by kills, deaths, combat, support, matches played, kills per minute or best single-game kills. KPM uses total kills divided by total minutes played and requires three matches in that month. Ties go in service name order. An asterisk marks a partial score. A dash marks an unfilled place.
+
+Deploy `diary_board.py` and the three files `data/Vintage Rat Radio Poster.png`, `data/BarlowCondensed-Bold.ttf` and `data/Bangers-Regular.ttf` alongside the cog. The bot checks `BOT_DATA_DIR` first and falls back to the repository's `data` directory.
+
+### Match imports and corrections
+
+The All-time leaderboard tab on the website and `/wardiary_leaderboard [page]` show the 7DR kills leaderboard. The website shows raw kills, deaths, match counts, K/D, KPM, cumulative scores and weapon rankings from completed CRCON and Bifrost match exports. Players are grouped by their stable game player ID and included when a linked match identifies them with a 7DR tag or their T17 ID is in the main Discord server's stored `Basic Trained` mapping. Updated mappings apply to previously imported matches. Players who qualify through both their role and tag count once. An untagged, unmapped player is omitted until their ID can be identified. The importer checks every five minutes, refreshes CRCON results daily and retries failures after 15 minutes. Use a link to a specific match. Generic server pages cannot supply an export. Missing, unsupported, duplicated, failed, and stale links are counted visibly. A link assigned to multiple entries is excluded until corrected. Replacing a link or deleting an entry removes its old contribution immediately; replacement stats appear after import. The archive lives in `data/wardiary_stats_state.json` (or under `BOT_DATA_DIR`).
 
 For Bifrost matches, paste the match URL with or without `/crcon`. The bot checks existing diary entries on startup, imports completed matches once and uses the saved player totals even after the original site goes offline. Back up `wardiary_state.json`, `wardiary_stats_state.json` and `clan_t17_map.json` together to preserve diary entries, player totals and clan identification.
 
@@ -326,7 +338,7 @@ Use `/wardiary_edit` inside a result thread, or provide its forum-post link or t
 
 Overview: Keeps a cleaner record of wars, events, or match history.
 
-Slash commands: `/wardiary_export`, `/transcript`.
+Slash commands: `/diaryboard`, `/wardiary_leaderboard`, `/wardiary_edit`, `/wardiary_export`, `/transcript`.
 
 How to use: Use the submission button in the War Diary forum to record results. Select the map and its midpoint, then choose the combined match type and result. Choose `Other / not listed` to type a midpoint that is not in the catalogue. Finally select **Played as**: Axis, Allies, British, or Canadians; this opens the date and optional stats-link form. Each successful submission also opens `Event Review 7DR Vs OPPONENT MAP DD/MM/YY` in the event review channel. Run `/transcript` inside one of those threads to privately download its full discussion as a text file. Members with a configured War Diary role can run `/wardiary_export` to download a CSV containing the match date, map, midpoint, clans played, result, played-as faction, Allied clan, Axis clan, and stats link. Downloads are only shown to the person who ran the command.
 
