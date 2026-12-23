@@ -2,7 +2,7 @@ import asyncio
 import io
 import json
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -179,21 +179,45 @@ def test_ratings_web_endpoint_serves_only_saved_data():
     assert call(player="invalid").status == 400
 
 
-def test_daily_refresh_skips_repeated_reads_then_updates_the_close():
+def test_only_one_daily_refresh_at_2350_uk_even_on_restart():
+    assert WarDiaryCog.capture_ratings.time == [time(23, 50, tzinfo=ratings.UK)]
+    with patch("hll_ratings.datetime", wraps=datetime) as clock, patch(
+        "hll_ratings.roster", return_value={"one": "Pte one"}
+    ) as roster, patch("hll_ratings.fetch_ratings", new=AsyncMock(return_value=[player()])) as fetch:
+        clock.now.return_value = datetime(2026, 12, 31, 23, 49, tzinfo=ratings.UK)
+        assert not asyncio.run(ratings.refresh())
+        roster.assert_not_called()
+        clock.now.return_value = datetime(2026, 12, 31, 23, 50, tzinfo=ratings.UK)
+        assert asyncio.run(ratings.refresh())
+        clock.now.return_value = datetime(2026, 12, 31, 23, 59, tzinfo=ratings.UK)
+        assert not asyncio.run(ratings.refresh())
+        clock.now.return_value = datetime(2027, 1, 1, 0, 0, tzinfo=ratings.UK)
+        assert not asyncio.run(ratings.refresh())
+        fetch.assert_awaited_once()
+    assert len(ratings.history("clan")) == 1
+    assert ratings.standings()["day"] == "2026-12-31"
+
+
+def test_failed_request_waits_for_next_uk_close_and_keeps_previous_data():
+    save("2027-06-29", player())
     with patch("hll_ratings.datetime", wraps=datetime) as clock, patch(
         "hll_ratings.roster", return_value={"one": "Pte one"}
     ), patch("hll_ratings.fetch_ratings", new=AsyncMock(side_effect=[
-        [player()], [player(overallRating=1600)]
+        ValueError("HLL Records returned HTTP 403"), [player(overallRating=1600)]
     ])) as fetch:
-        clock.now.return_value = datetime(2026, 12, 31, 5, 50, tzinfo=ratings.UK)
-        asyncio.run(ratings.refresh())
-        asyncio.run(ratings.refresh())
-        assert fetch.await_count == 1
-        clock.now.return_value = datetime(2026, 12, 31, 23, 50, tzinfo=ratings.UK)
-        asyncio.run(ratings.refresh())
-        asyncio.run(ratings.refresh())
+        clock.now.return_value = datetime(2027, 6, 29, 23, 50, tzinfo=ratings.UK)
+        assert not asyncio.run(ratings.refresh())  # Already saved by the previous schedule.
+        clock.now.return_value = datetime(2027, 6, 30, 23, 50, tzinfo=ratings.UK)
+        with pytest.raises(ValueError, match="HTTP 403"):
+            asyncio.run(ratings.refresh())
+        clock.now.return_value = datetime(2027, 6, 30, 23, 55, tzinfo=ratings.UK)
+        assert not asyncio.run(ratings.refresh())
+        assert ratings.standings()["day"] == "2027-06-29"
+        fetch.assert_awaited_once()
+        clock.now.return_value = datetime(2027, 7, 1, 23, 53, tzinfo=ratings.UK)
+        assert asyncio.run(ratings.refresh())  # Late start on the next day.
         assert fetch.await_count == 2
-    assert len(ratings.history("clan")) == 1
+    assert ratings.standings(date(2027, 6, 1))["day"] == "2027-06-29"
     assert ratings.standings()["rows"][0]["hscore"] == 1600
 
 

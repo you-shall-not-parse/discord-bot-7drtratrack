@@ -1,0 +1,38 @@
+{
+  "info": {
+    "name": "7DR HLL Records",
+    "description": "One manual check of the HLL Balance API using an example ID from the API guide. No clan data or credentials are included.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Check Balance API access",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "POST",
+        "auth": { "type": "noauth" },
+        "header": [
+          { "key": "User-Agent", "value": "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)" },
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "url": {
+          "raw": "https://hllrecords.com/api/balance",
+          "protocol": "https",
+          "host": ["hllrecords", "com"],
+          "path": ["api", "balance"]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"rosters\": {\n    \"group0\": {\n      \"allies\": [],\n      \"axis\": [],\n      \"unknown\": [\"76561198000000001\"]\n    }\n  }\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "description": "Send once. A 200 JSON response with rosters.group0.unknown confirms access even if the example player has no rating. If you get a 403, save the Date and CDN-RequestId response headers for Martijn."
+      },
+      "response": []
+    }
+  ]
+}

@@ -1343,12 +1343,11 @@ class WarDiaryCog(commands.Cog):
 		self.capture_ratings.cancel()
 		self.post_monthly_diaryboard.cancel()
 
-	@tasks.loop(time=[time(hour, 50, tzinfo=hll_ratings.UK) for hour in (5, 11, 17, 23)])
+	@tasks.loop(time=hll_ratings.CAPTURE_TIME)
 	async def capture_ratings(self) -> None:
-		# Only the first success and the end-of-day reading need an API call.
 		try:
-			await hll_ratings.refresh()
-			self.ratings_error = None
+			if await hll_ratings.refresh():
+				self.ratings_error = None
 		except Exception as exc:
 			log.warning("HLL Records snapshot unavailable: %s", exc, exc_info=True)
 			self.ratings_error = (str(exc) if isinstance(exc, ValueError) and str(exc).startswith("HLL Records returned HTTP ")
@@ -1357,7 +1356,7 @@ class WarDiaryCog(commands.Cog):
 	@capture_ratings.before_loop
 	async def before_capture_ratings(self) -> None:
 		await self.bot.wait_until_ready()
-		await self.capture_ratings()
+		await self.capture_ratings()  # Catch up only between 23:50 and UK midnight.
 
 	@tasks.loop(minutes=5)
 	async def import_match_stats(self) -> None:

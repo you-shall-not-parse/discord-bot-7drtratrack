@@ -7,7 +7,7 @@ import json
 import math
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -18,6 +18,7 @@ from data_paths import data_path
 BALANCE_URL = "https://hllrecords.com/api/balance"
 DB_PATH = data_path("hll_ratings.db")
 UK = ZoneInfo("Europe/London")
+CAPTURE_TIME = time(23, 50, tzinfo=UK)
 METRICS = ("hscore", "elo", "rank")
 
 
@@ -128,28 +129,33 @@ def save_snapshot(captured: datetime, rows: list[dict]):
             (dict(row, day=day, captured=local.isoformat(timespec="seconds")) for row in rows))
 
 
-def latest_capture():
-    with closing(_connect()) as db:
-        row = db.execute("SELECT captured FROM snapshots ORDER BY day DESC LIMIT 1").fetchone()
-        return datetime.fromisoformat(row[0]) if row else None
+def _claim_refresh(day: date) -> bool:
+    # Commit before the POST so a restart after a 403 cannot trigger another try.
+    with closing(_connect()) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS refresh_attempts (day TEXT PRIMARY KEY)")
+        claimed = db.execute("""INSERT OR IGNORE INTO refresh_attempts(day)
+                                SELECT :day WHERE NOT EXISTS (SELECT 1 FROM snapshots WHERE day = :day)""",
+                             {"day": day.isoformat()})
+        return claimed.rowcount == 1
 
 
-async def refresh():
+async def refresh() -> bool:
+    """Capture once near the UK day's end, including a late start before midnight."""
     now = datetime.now(UK)
-    last = await asyncio.to_thread(latest_capture)
-    # Capture on startup/first opportunity and close each UK day at 23:50.
-    close = now.replace(hour=23, minute=50, second=0, microsecond=0)
-    if last and last.date() == now.date() and (now < close or last >= close):
-        return
+    if now.timetz() < CAPTURE_TIME:
+        return False
     members = await asyncio.to_thread(roster)
     if not members:
         raise ValueError("No mapped Basic Trained members")
+    if not await asyncio.to_thread(_claim_refresh, now.date()):
+        return False
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=25),
         headers={"User-Agent": "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)", "Accept": "application/json"},
     ) as session:
         rows = await fetch_ratings(session, members)
-    await asyncio.to_thread(save_snapshot, datetime.now(UK), rows)
+    await asyncio.to_thread(save_snapshot, now, rows)
+    return True
 
 
 def standings(period: date | None = None) -> dict:
