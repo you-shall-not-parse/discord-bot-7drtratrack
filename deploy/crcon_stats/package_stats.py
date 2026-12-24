@@ -1,4 +1,5 @@
 """Bundle only the public assets, overlay source and CRCON licence for WinSCP."""
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ root = here.parents[1]
 upstream = Path(sys.argv[1])
 dist = upstream / "rcongui_public/dist"
 png = root / "data/Desert Rats Advance with Crusader Tanks.png"
+image_url = "/7dr/crusaders.png?v=" + sha256(png.read_bytes()).hexdigest()[:12]
 target = root / "7DR-CRCON-Stats.tar.gz"
 prefix = "7dr-stats-v124/"
 index = (dist / "index.html").read_text(encoding="utf-8")
@@ -17,6 +19,8 @@ assert any("dr-clans" in path.read_text(encoding="utf-8") for path in (dist / "7
 with tarfile.open(target, "w:gz") as output:
     def add(path, name):
         data = path.read_bytes()
+        if name == "dist/index.html":
+            data = data.replace(b"/7dr/crusaders.png'", image_url.encode() + b"'")
         if path.suffix in (".sh", ".py"):
             data = data.replace(b"\r\n", b"\n")
         info = tarfile.TarInfo(prefix + name)
@@ -33,6 +37,7 @@ with tarfile.open(target, "w:gz") as output:
             add(file, "dist/" + file.relative_to(dist).as_posix())
     add(png, "dist/7dr/crusaders.png")
 with tarfile.open(target) as check:
+    assert image_url.encode() in check.extractfile(prefix + "dist/index.html").read()
     assert check.extractfile(prefix + "dist/7dr/crusaders.png").read() == png.read_bytes()
     assert b"\r" not in check.extractfile(prefix + "install.sh").read()
     print(target, target.stat().st_size, len(check.getnames()))
