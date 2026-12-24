@@ -1,0 +1,17 @@
+/* Keep the original art visible around the table and behind narrow screens. */
+main.container { background-color: hsl(var(--background) / .89); }
+.dr-clans {
+  display: grid; grid-template-columns: repeat(2, minmax(5.25rem, 1fr));
+  align-items: center; font-size: .78rem; line-height: 1.35; font-weight: 600;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.dr-side { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; }
+.dr-side span { display: inline-flex; gap: .36rem; align-items: center; padding: 3px 7px; border-radius: 4px; }
+.dr-side strong { font-size: .85rem; }
+.dr-allies { align-items: end; }
+.dr-axis { align-items: start; border-left: 1px solid hsl(var(--foreground) / .23); }
+.dr-allies span { background: #194b64; color: #edfaff; }
+.dr-axis span { flex-direction: row-reverse; background: #66431f; color: #fff5df; }
+.dr-side small { opacity: .6; padding-inline: 1rem; }
+.dr-heading { text-align: center; font-weight: 600; }
+.dr-heading small { display: block; font-size: .66rem; letter-spacing: .06em; }
