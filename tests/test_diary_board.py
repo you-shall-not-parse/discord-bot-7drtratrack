@@ -108,6 +108,20 @@ def test_specialist_awards_positive_top_five_and_template():
                 assert diff.crop((centre-50, y-10, centre+50, y+10)).getbbox()
 
 
+def test_names_with_descenders_keep_same_rank_size_and_baseline():
+    rows = [dict(name=name, player_id=name, matches=1, satchel_kills=score,
+                 score_matches={"satchel_kills": 1})
+            for name, score in [("SSG Juan Kerr", 2), ("SSG Betty Boom", 1)]]
+    png = render_specialist_poster(date(2026, 12, 1), {"rows": rows}, {})
+    with Image.open(io.BytesIO(png)) as rendered, Image.open(
+        PROJECT_ROOT / "data" / "Page 3 Specialist awards leaderboard poster.png"
+    ) as original:
+        diff = ImageChops.difference(original.convert("RGB"), rendered)
+        x, _, _, lines = SPECIALIST_PANELS["satchel_kills"]
+        prefixes = [diff.crop((x, y-10, x+23, y+10)).getbbox() for y in lines[:2]]
+        assert prefixes[0] and prefixes[0] == prefixes[1]
+
+
 def test_month_picker_uses_recorded_months_only():
     records = [dict(match_date=d) for d in ["01/01/27", "31/12/26", "24/12/26", "01/12/25", "bad"]]
     today = date(2027, 1, 5)

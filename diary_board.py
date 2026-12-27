@@ -144,18 +144,24 @@ def _render_page(period, entries, page):
 
     # Supersample only the lettering. Keep the original illustration pixel sharp.
     scale = 3
-    body = ImageFont.truetype(_asset("BarlowCondensed-Bold.ttf"), 23 * scale)
+    body = ImageFont.truetype(_asset("BarlowCondensed-Bold.ttf"), 19 * scale)
     headline = ImageFont.truetype(_asset("Bangers-Regular.ttf"), 42 * scale)
 
     def print_text(text, x, y, width, height, *, centre=False, title=False, angle=0):
         font = headline if title else body
         text = " ".join(text.split())[:100] or "—"
         left, top, right, bottom = font.getbbox(text)
+        if not title:
+            # Reserve the same space below every baseline, even without a g, p or y.
+            baseline = font.getmetrics()[0]
+            top, bottom = baseline - 16 * scale, baseline + 4 * scale
         mask = Image.new("L", (max(1, right - left), max(1, bottom - top)))
         ImageDraw.Draw(mask).text((-left, -top), text, fill=255, font=font)
-        factor = min(1 / scale, height / mask.height, width / mask.width)
-        mask = mask.resize((max(1, round(mask.width * factor)), max(1, round(mask.height * factor) if page == 1 else min(height, round(mask.height / scale)))),
-                           Image.Resampling.LANCZOS)
+        factor = min(1 / scale, height / mask.height)
+        if title and page == 1:
+            factor = min(factor, width / mask.width)
+        size = (max(1, min(width, round(mask.width * factor))), max(1, round(mask.height * factor)))
+        mask = mask.resize(size, Image.Resampling.LANCZOS)
         if angle:
             mask = mask.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
         pos = (round(x - mask.width / 2) if centre else x, round(y - mask.height / 2))
@@ -175,14 +181,14 @@ def _render_page(period, entries, page):
         for i, (name, value) in enumerate(entries["matches"]):
             x = 164 + i * 191
             draw.line((x, 1363, x, 1391), fill="#8b5534", width=1)
-            print_text(name, x + 9, 1377, 143, 16)
+            print_text(name, x + 9, 1377, 143, 18)
             print_text(value, x + 171, 1377, 30, 18, centre=True, title=True)
     for key, (start, end, centre, lines) in panels.items():
         leaders = entries[key]
         for index, y in enumerate(lines):
             name, value = leaders[index] if index < len(leaders) else ("—", "—")
-            print_text(name, start, y, end - start, 17)
-            print_text(value, centre, y, 108, 17, centre=True)
+            print_text(name, start, y, end - start, 18)
+            print_text(value, centre, y, 108, 18, centre=True)
 
     output = io.BytesIO()
     poster.save(output, format="PNG")
