@@ -16,6 +16,7 @@
         "auth": { "type": "noauth" },
         "header": [
           { "key": "User-Agent", "value": "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)" },
+          { "key": "X-HLLRecords-Bot-Detection", "value": "bypass" },
           { "key": "Accept", "value": "application/json" },
           { "key": "Content-Type", "value": "application/json" }
         ],

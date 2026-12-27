@@ -55,8 +55,11 @@ def test_only_linked_basic_trained_in_main_guild(tmp_path, monkeypatch):
 def test_api_named_groups_match_ids_not_response_order():
     members = {str(i): f"Player {i}" for i in range(1001)}
 
-    def post(url, *, json, allow_redirects):
+    def post(url, *, headers, json, allow_redirects):
         assert url == "https://hllrecords.com/api/balance" and not allow_redirects
+        assert headers["X-HLLRecords-Bot-Detection"] == "bypass"
+        assert headers["User-Agent"] == "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)"
+        assert headers["Accept"] == "application/json"
         assert 1 <= len(json["rosters"]) <= 10
         answer = {}
         for name, group in json["rosters"].items():

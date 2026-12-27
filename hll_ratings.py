@@ -16,6 +16,12 @@ from config import MAIN_GUILD_ID
 from data_paths import data_path
 
 BALANCE_URL = "https://hllrecords.com/api/balance"
+BALANCE_HEADERS = {
+    "User-Agent": "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)",
+    "Accept": "application/json",
+    # HLL Records' public API instructions for automated clients.
+    "X-HLLRecords-Bot-Detection": "bypass",
+}
 DB_PATH = data_path("hll_ratings.db")
 UK = ZoneInfo("Europe/London")
 CAPTURE_TIME = time(23, 50, tzinfo=UK)
@@ -88,7 +94,9 @@ async def fetch_ratings(session, members):
             f"group{i // 100}": {"allies": [], "axis": [], "unknown": ids[i:i + 100]}
             for i in range(start, min(start + 1000, len(ids)), 100)
         }
-        async with session.post(BALANCE_URL, json={"rosters": groups}, allow_redirects=False) as response:
+        async with session.post(
+            BALANCE_URL, headers=BALANCE_HEADERS, json={"rosters": groups}, allow_redirects=False
+        ) as response:
             if response.status != 200:
                 raise ValueError(f"HLL Records returned HTTP {response.status}")
             payload = await response.json()
@@ -149,10 +157,7 @@ async def refresh() -> bool:
         raise ValueError("No mapped Basic Trained members")
     if not await asyncio.to_thread(_claim_refresh, now.date()):
         return False
-    async with aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=25),
-        headers={"User-Agent": "7DR-HLLFrontline/1.0 (+https://hllfrontline.com)", "Accept": "application/json"},
-    ) as session:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
         rows = await fetch_ratings(session, members)
     await asyncio.to_thread(save_snapshot, now, rows)
     return True
