@@ -147,10 +147,10 @@ def _claim_refresh(day: date) -> bool:
         return claimed.rowcount == 1
 
 
-async def refresh() -> bool:
-    """Capture once near the UK day's end, including a late start before midnight."""
+async def refresh(*, manual: bool = False) -> bool:
+    """An admin can use the UK day's single attempt before the scheduled close."""
     now = datetime.now(UK)
-    if now.timetz() < CAPTURE_TIME:
+    if not manual and now.timetz() < CAPTURE_TIME:
         return False
     members = await asyncio.to_thread(roster)
     if not members:

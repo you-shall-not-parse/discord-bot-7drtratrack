@@ -224,6 +224,40 @@ def test_failed_request_waits_for_next_uk_close_and_keeps_previous_data():
     assert ratings.standings()["rows"][0]["hscore"] == 1600
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_manual_refresh_shares_daily_attempt_with_scheduler(failure):
+    cog = object.__new__(WarDiaryCog)
+    interaction = SimpleNamespace(guild_id=MAIN_GUILD_ID, permissions=SimpleNamespace(administrator=True),
+                                  response=AsyncMock(), followup=AsyncMock())
+    fetch = AsyncMock(return_value=[player()])
+    if failure:
+        fetch.side_effect = ValueError("HLL Records returned HTTP 403")
+    with patch("hll_ratings.datetime", wraps=datetime) as clock, patch(
+        "cogs.wardiary.datetime", clock
+    ), patch("hll_ratings.roster", return_value={"one": "Pte one"}), patch("hll_ratings.fetch_ratings", fetch):
+        clock.now.return_value = datetime(2026, 12, 27, 14, tzinfo=ratings.UK)
+        asyncio.run(WarDiaryCog.refreshratings.callback(cog, interaction))
+        reply = interaction.followup.send.await_args
+        assert reply.kwargs["ephemeral"]
+        assert ("403" if failure else "1 with H-Scores") in reply.args[0]
+        asyncio.run(WarDiaryCog.refreshratings.callback(cog, interaction))
+        assert ("already started or failed" if failure else "Already saved") in interaction.followup.send.await_args.args[0]
+        clock.now.return_value = datetime(2026, 12, 27, 23, 50, tzinfo=ratings.UK)
+        asyncio.run(cog.capture_ratings())
+        fetch.assert_awaited_once()
+    assert ratings.standings()["day"] == (None if failure else "2026-12-27")
+
+
+@pytest.mark.parametrize("guild,admin", [(MAIN_GUILD_ID, False), (0, True)])
+def test_manual_refresh_requires_main_guild_admin(guild, admin):
+    cog = object.__new__(WarDiaryCog)
+    interaction = SimpleNamespace(guild_id=guild, permissions=SimpleNamespace(administrator=admin), response=AsyncMock())
+    with patch("hll_ratings.refresh") as refresh:
+        asyncio.run(WarDiaryCog.refreshratings.callback(cog, interaction))
+        refresh.assert_not_called()
+    assert interaction.response.send_message.await_args.kwargs["ephemeral"]
+
+
 def test_january_delivery_selects_december_ratings():
     cog = object.__new__(WarDiaryCog)
     save("2026-12-01", player())

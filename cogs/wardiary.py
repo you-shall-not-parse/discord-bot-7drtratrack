@@ -1345,13 +1345,40 @@ class WarDiaryCog(commands.Cog):
 
 	@tasks.loop(time=hll_ratings.CAPTURE_TIME)
 	async def capture_ratings(self) -> None:
+		await self._refresh_ratings()
+
+	async def _refresh_ratings(self, *, manual: bool = False) -> str | None:
+		today = datetime.now(hll_ratings.UK).date()
 		try:
-			if await hll_ratings.refresh():
+			saved = await hll_ratings.refresh(manual=manual)
+			if saved:
 				self.ratings_error = None
+			if not manual:
+				return None
+			board = await asyncio.to_thread(hll_ratings.standings, today)
+			if board["day"] != today.isoformat():
+				return "Today's refresh has already started or failed. No snapshot is available yet. The next attempt is tomorrow."
+			count = len(board["rows"])
+			rated = sum(row["hscore"] is not None for row in board["rows"])
+			status = "Saved" if saved else "Already saved"
+			return (f"{status} the {today:%d %b %Y} snapshot for {count} players ({rated} with H-Scores). "
+			        f"Run `/diaryboard month:{today:%b %Y}` for a new poster. Gains need two separate days.")
 		except Exception as exc:
 			log.warning("HLL Records snapshot unavailable: %s", exc, exc_info=True)
-			self.ratings_error = (str(exc) if isinstance(exc, ValueError) and str(exc).startswith("HLL Records returned HTTP ")
+			self.ratings_error = (str(exc) if isinstance(exc, ValueError) and str(exc).startswith(("HLL Records returned HTTP ", "No mapped Basic Trained members"))
 			                      else "The latest HLL Records update failed.")
+			return f"{self.ratings_error} Check the bot logs. Failed API requests count towards the daily limit."
+
+	@app_commands.command(name="refreshratings", description="Use today's HLL Records refresh now instead of 23:50 UK time.")
+	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+	@app_commands.default_permissions(administrator=True)
+	async def refreshratings(self, interaction: discord.Interaction) -> None:
+		if interaction.guild_id != MAIN_GUILD_ID or not interaction.permissions.administrator:
+			await interaction.response.send_message("Only 7DR administrators can refresh ratings.", ephemeral=True)
+			return
+		await interaction.response.defer(ephemeral=True, thinking=True)
+		reply = await self._refresh_ratings(manual=True)
+		await interaction.followup.send(reply, ephemeral=True)
 
 	@capture_ratings.before_loop
 	async def before_capture_ratings(self) -> None:

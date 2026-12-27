@@ -352,7 +352,9 @@ Use `/wardiary_edit` inside a result thread, or provide its forum-post link or t
 
 Overview: Keeps a cleaner record of wars, events, or match history.
 
-Slash commands: `/diaryboard`, `/myrating`, `/rating`, `/wardiary_leaderboard`, `/wardiary_edit`, `/wardiary_export`, `/transcript`.
+7DR administrators can use `/refreshratings` to take the day's snapshot early. The private reply reports the result. An API attempt uses the same daily allowance as the 23:50 job, even if the request fails. Run `/diaryboard` again to post a new copy with the saved ratings.
+
+Slash commands: `/diaryboard`, `/refreshratings`, `/myrating`, `/rating`, `/wardiary_leaderboard`, `/wardiary_edit`, `/wardiary_export`, `/transcript`.
 
 How to use: Use the submission button in the War Diary forum to record results. Select the map and its midpoint, then choose the combined match type and result. Choose `Other / not listed` to type a midpoint that is not in the catalogue. Finally select **Played as**: Axis, Allies, British, or Canadians; this opens the date and optional stats-link form. Each successful submission also opens `Event Review 7DR Vs OPPONENT MAP DD/MM/YY` in the event review channel. Run `/transcript` inside one of those threads to privately download its full discussion as a text file. Members with a configured War Diary role can run `/wardiary_export` to download a CSV containing the match date, map, midpoint, clans played, result, played-as faction, Allied clan, Axis clan, and stats link. Downloads are only shown to the person who ran the command.
 
