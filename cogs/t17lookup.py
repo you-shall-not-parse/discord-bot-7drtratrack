@@ -35,7 +35,20 @@ class T17Lookup(commands.Cog):
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         self.lookup.set_manual_override(interaction.guild.id, member.id, clean_t17_id, updated_by=interaction.user.id)
+        refresh_failures = await self.refresh_override(member)
+        if refresh_failures:
+            await interaction.followup.send(
+                "Stored the shared T17 override, but some dependent refreshes failed:\n" + "\n".join(refresh_failures),
+                ephemeral=True,
+            )
+            return
 
+        await interaction.followup.send(
+            f"Stored shared T17 override for {member.display_name} -> {clean_t17_id}.",
+            ephemeral=True,
+        )
+
+    async def refresh_override(self, member: discord.Member) -> list[str]:
         refresh_failures: list[str] = []
 
         roster_cog = self.bot.get_cog("Rosterizer")
@@ -54,17 +67,7 @@ class T17Lookup(commands.Cog):
                 self.logger.exception("t17_overwrite_role_index_refresh_failed member_id=%s error=%s", member.id, exc)
                 refresh_failures.append(f"T17 role index: {exc}")
 
-        if refresh_failures:
-            await interaction.followup.send(
-                "Stored the shared T17 override, but some dependent refreshes failed:\n" + "\n".join(refresh_failures),
-                ephemeral=True,
-            )
-            return
-
-        await interaction.followup.send(
-            f"Stored shared T17 override for {member.display_name} -> {clean_t17_id}.",
-            ephemeral=True,
-        )
+        return refresh_failures
 
     @t17_overwrite.error
     async def t17_overwrite_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:

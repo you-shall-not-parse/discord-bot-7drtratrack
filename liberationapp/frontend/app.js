@@ -1,5 +1,5 @@
-const VIEWS = new Set(["overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "global-ratings", "player-progression", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
-const requestedView = location.hash.replace(/^#/, "");
+const VIEWS = new Set(["my-progress", "overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "global-ratings", "player-progression", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
+const requestedView = location.hash.slice(1) || new URLSearchParams(location.search).get("view");
 const state = { data: null, view: VIEWS.has(requestedView) ? requestedView : "overview", eventLayout: "list" };
 const warBoards = [
   { prefix: "war-kills", field: "kills_leaderboard", sort: { key: "kills", direction: "desc" } },
@@ -525,20 +525,59 @@ function renderLeaderboards() {
     </section>`).join("");
 }
 
+const compactNav = matchMedia("(max-width: 1080px)");
+function setNav(open, moveFocus = false) {
+  const overlay = compactNav.matches && open;
+  document.body.classList.toggle("nav-open", open);
+  $("#nav-toggle").setAttribute("aria-expanded", String(open));
+  $("#hub-nav").inert = !open;
+  $("#nav-shade").hidden = !overlay;
+  document.querySelectorAll("main, .topbar-actions, .brand, footer").forEach(el => { el.inert = overlay; });
+  if (moveFocus) (overlay ? $(".hub-tabs .active") : $("#nav-toggle")).focus();
+}
+setNav(!compactNav.matches);
+compactNav.onchange = () => setNav(!compactNav.matches);
+$("#nav-toggle").onclick = () => {
+  $("#member-picker").open = false;
+  setNav($("#hub-nav").inert, true);
+};
+$("#nav-shade").onclick = () => setNav(false, true);
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  if ($("#member-picker").open) $("#member-picker").open = false;
+  else if (!$("#hub-nav").inert) setNav(false, true);
+});
+$("#open-progress").onclick = () => {
+  $("#member-picker").open = false;
+  showView("my-progress");
+};
+$("#profile-select").onclick = () => {
+  $("#member-picker").open = true;
+  $("#member-query").focus();
+};
+
 function showView(view, updateHash = true) {
   state.view = VIEWS.has(view) ? view : "overview";
   document.querySelectorAll(".dashboard-view").forEach(section => { section.hidden = section.id !== state.view; });
   document.querySelectorAll(".tab").forEach(tab => tab.classList.toggle("active", tab.dataset.view === state.view));
   if (updateHash) history.replaceState(null, "", `#${state.view}`);
+  $(".hero").hidden = state.view !== "overview";
+  document.querySelectorAll(".hub-tabs .tab").forEach(tab => {
+    if (tab.dataset.view === state.view) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  });
+  if (updateHash) window.scrollTo(0, 0);
   window.showRatingsView?.(state.view);
+  if (updateHash) window.showProgressView?.(state.view);
 }
 
-window.addEventListener("hashchange", () => showView(location.hash.replace(/^#/, ""), false));
+window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
 
 document.addEventListener("click", event => {
   const tab = event.target.closest(".tab");
   if (tab) {
     showView(tab.dataset.view);
+    if (compactNav.matches) setNav(false, true);
     if (state.view === "server-status") loadGameRequestOptions();
     if (state.view === "knowledge-base") loadKnowledgeBase();
     if (state.view === "building-inspectors") loadBuildingReportHistory();
@@ -710,6 +749,7 @@ $("#member-results").addEventListener("click", async event => {
       body: JSON.stringify({ member_id: button.dataset.memberId })
     });
     showSelectedMember(payload.member);
+    if (state.view !== "server-status") showView("my-progress");
     $("#member-picker").open = false;
     $("#member-search-status").textContent = "Selection saved for this login.";
     if (gameRequestOptions) gameRequestOptions.member_resolved = true;

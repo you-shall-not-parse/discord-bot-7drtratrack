@@ -46,6 +46,7 @@ EXTENSIONS = (
     "cogs.outofoffice",
     "cogs.wardiary",
     "cogs.t17lookup",
+    "cogs.my_progress",
     "cogs.t17serveradmin",
     "cogs.broadcast_killfeed",
     "cogs.applyroletomessage",

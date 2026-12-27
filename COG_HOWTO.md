@@ -360,6 +360,14 @@ How to use: Use the submission button in the War Diary forum to record results. 
 
 Rules and notes: Event review threads are created in channel `1116768642017796146`; the bot needs View Channel, Send Messages, Create Public Threads, Send Messages in Threads, and Read Message History there. `/transcript` only works within threads belonging to that channel. British and Canadians are recorded on the Allied side while preserving the exact **Played as** choice. Older saved matches are backfilled from their forum posts during export. Retired `7dr-stats.hlladmin.com` links are rewritten to `7drstats.hllfrontline.com`. Replace retired match links with the corresponding CRCON game URL. For a public CRCON `/games/{id}` link, the exporter inspects the corresponding match API and compares its Allied/Axis score with the recorded War Diary result. Clan-tagged player names are used as a fallback. A missing link, inaccessible match, unsupported stats provider, or inconclusive result leaves the side cells blank rather than guessing.
 
+## My Progress
+
+The bot maintains one **My Progress** message in <#1586760356104114176> on startup and when the T17 index updates. All channel readers can see the shared website PIN from `APPPIN` and the Basic Trained members missing a T17 link. Restrict channel visibility to the intended audience. The bot needs View Channel, Send Messages and Embed Links in both the panel and review channels.
+
+Members can check their own status privately, submit a 32-character hexadecimal HLL player ID or paste their HLL Records profile link. The request goes to <#1239548993751482438>. A different member with the T17 admin role must verify ownership before approving. Approval updates the same shared mapping as `/t17_overwrite`, including the Basic Trained VIP and roster refresh. Rejection leaves existing links intact. Members can check the result with **My T17 status** if DMs are closed. Preserve `my_progress_state.json` in the bot data directory across restarts.
+
+Open [My Progress](https://hllfrontline.com/?view=my-progress) and use **I am…** to choose a Discord member. The choice lasts for that login and lets anyone with dashboard access view that player's stats. It does not verify ownership or change the Discord link. War Diary matches and rating history use the linked ID. Verified high scores use Discord membership, including exact armour crew membership, so they can appear even without a T17 link. The calendar month filter applies to War Diary results. Ratings and verified records cover all available history.
+
 ## `t17_role_index.py`
 
 RatBot gives every Basic Trained member with a unique T17 ID permanent VIP on

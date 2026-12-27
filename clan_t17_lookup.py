@@ -123,6 +123,13 @@ class ClanT17Lookup:
         mapping["updated_at"] = utc_now_iso()
         self._save_json_file(CLAN_T17_MAP_FILE, mapping)
 
+    def _save_lookup_results(self, mapping: dict[str, Any]) -> None:
+        # A staff decision can land while a name lookup is waiting on CRCON.
+        # Discard that stale run before it can overwrite an approval or sync old VIPs.
+        if self.load_mapping()["manual_overrides"] != mapping["manual_overrides"]:
+            raise RuntimeError("T17 overrides changed during lookup. Refresh the index again.")
+        self.save_mapping(mapping)
+
     def member_key(self, guild_id: int, user_id: int) -> str:
         return f"{guild_id}:{user_id}"
 
@@ -424,7 +431,7 @@ class ClanT17Lookup:
             include_username=include_username,
             include_global_name=include_global_name,
         )
-        self.save_mapping(mapping)
+        self._save_lookup_results(mapping)
         return result
 
     async def resolve_members_for_role(
@@ -464,7 +471,7 @@ class ClanT17Lookup:
                 }
             )
 
-        self.save_mapping(mapping)
+        self._save_lookup_results(mapping)
         return targets, mapping, unresolved
 
     def resolved_members_for_role(self, guild_id: int, role_name: str) -> list[dict[str, Any]]:
@@ -491,11 +498,17 @@ class ClanT17Lookup:
             return None
         return entry
 
-    def set_manual_override(self, guild_id: int, user_id: int, t17_id: str, *, updated_by: int) -> None:
+    def set_manual_override(self, guild_id: int, user_id: int, t17_id: str, *, updated_by: int,
+                            linked_member: discord.Member | None = None, role_name: str = "") -> None:
         mapping = self.load_mapping()
         mapping.setdefault("manual_overrides", {})[self.member_key(guild_id, user_id)] = {
             "t17_id": t17_id,
             "updated_at": utc_now_iso(),
             "updated_by": updated_by,
         }
+        if linked_member is not None:
+            if linked_member.guild.id != guild_id or linked_member.id != user_id or not role_name:
+                raise ValueError("T17 override member or role mismatch")
+            self.store_resolved_member(mapping, linked_member, role_name=role_name, t17_id=t17_id,
+                                       source="manual_override", queries=[])
         self.save_mapping(mapping)

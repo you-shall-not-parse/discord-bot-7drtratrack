@@ -9,13 +9,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/app.css?v=24">
-  <script defer src="/assets/app.js?v=22"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=25">
+  <script defer src="/assets/app.js?v=23"></script>
   <script defer src="/assets/ratings.js?v=1"></script>
+  <script defer src="/assets/progress.js?v=1"></script>
 </head>
-<body>
+<body class="hub">
   <div class="grain" aria-hidden="true"></div>
   <header class="topbar">
+    <button id="nav-toggle" aria-label="Toggle navigation" aria-controls="hub-nav" aria-expanded="false"><span aria-hidden="true">&#9776;</span></button>
     <a class="brand" href="/" aria-label="HLL Frontline home">
       <img class="brand-mark" src="/assets/emblem_7dr.png" alt="7th Armoured Division emblem">
       <span><b>HLL</b> FRONTLINE<small>7TH ARMOURED DIVISION OPERATIONS</small></span>
@@ -24,6 +26,7 @@
       <details class="member-picker" id="member-picker">
         <summary id="member-current">I am…</summary>
         <div class="member-picker-panel">
+          <button type="button" id="open-progress">View My Progress &rarr;</button>
           <label for="member-query">Find yourself in Discord</label>
           <input id="member-query" type="search" maxlength="80" autocomplete="off" placeholder="Name or Discord user ID">
           <p id="member-search-status" role="status" aria-live="polite">Enter at least two characters.</p>
@@ -35,6 +38,30 @@
     </div>
   </header>
 
+    <button id="nav-shade" aria-label="Close navigation" tabindex="-1" hidden></button>
+      <nav id="hub-nav" class="hub-tabs" inert aria-label="Dashboard sections">
+        <div class="nav-group">Division</div>
+        <button class="tab" data-view="my-progress">My Progress</button>
+        <button class="tab active" data-view="overview">Overview</button>
+        <button class="tab" data-view="personnel">Personnel <span id="personnel-count">—</span></button>
+        <button class="tab" data-view="server-status">Server status</button>
+        <button class="tab" data-view="upcoming">Upcoming matches <span id="event-count">—</span></button>
+        <button class="tab" data-view="war-diary">War diary</button>
+        <button class="tab" data-view="highlights">Highlights <span id="highlight-count">—</span></button>
+        <div class="nav-group">Leaderboards</div>
+        <button class="tab" data-view="statistics">High Scores</button>
+        <button class="tab" data-view="all-time-leaderboard">All-time leaderboard</button>
+        <button class="tab" data-view="leaderboard-2027">2027 leaderboard</button>
+        <button class="tab" data-view="global-ratings">Global Ratings</button>
+        <button class="tab" data-view="player-progression">Player Progression</button>
+        <div class="nav-group">Resources</div>
+        <button class="tab" data-view="directory">HLLV names</button>
+        <button class="tab" data-view="building-inspectors">Registered Building Inspectors</button>
+        <button class="tab" data-view="scorecards">Recon scorecards</button>
+        <button class="tab" data-view="knowledge-base">Knowledge base</button>
+      </nav>
+
+
   <main>
     <section class="hero">
       <div>
@@ -44,25 +71,11 @@
       <img class="hero-emblem" src="/assets/emblem_7dr.png" alt="" aria-hidden="true">
     </section>
 
-    <div class="hub-tabs-scroll">
-      <nav class="section-tabs hub-tabs" aria-label="Dashboard sections">
-        <button class="tab active" data-view="overview">Overview</button>
-        <button class="tab" data-view="personnel">Personnel <span id="personnel-count">—</span></button>
-        <button class="tab" data-view="server-status">Server status</button>
-        <button class="tab" data-view="upcoming">Upcoming matches <span id="event-count">—</span></button>
-        <button class="tab" data-view="war-diary">War diary</button>
-        <button class="tab" data-view="highlights">Highlights <span id="highlight-count">—</span></button>
-        <button class="tab" data-view="statistics">High Scores</button>
-        <button class="tab" data-view="all-time-leaderboard">All-time leaderboard</button>
-        <button class="tab" data-view="leaderboard-2027">2027 leaderboard</button>
-        <button class="tab" data-view="global-ratings">Global Ratings</button>
-        <button class="tab" data-view="player-progression">Player Progression</button>
-        <button class="tab" data-view="directory">HLLV names</button>
-        <button class="tab" data-view="building-inspectors">Registered Building Inspectors</button>
-        <button class="tab" data-view="scorecards">Recon scorecards</button>
-        <button class="tab" data-view="knowledge-base">Knowledge base</button>
-      </nav>
-    </div>
+    <section id="my-progress" class="dashboard-view" hidden>
+      <div class="profile-title"><div><p class="eyebrow">MY PROGRESS</p><h2 id="profile-name">Select a member</h2></div>
+        <button type="button" id="profile-select">Choose member</button></div>
+      <div id="profile-body" aria-live="polite"></div>
+    </section>
 
     <section id="loading" class="loading-state">
       <span class="loader"></span>

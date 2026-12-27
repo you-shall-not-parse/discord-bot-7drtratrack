@@ -159,6 +159,7 @@ class FrontlineWeb:
         app.router.add_get("/api/hll-ratings", self.hll_ratings)
         app.router.add_get("/api/hllv-search", self.hllv_search)
         app.router.add_get("/api/session-member", self.session_member)
+        app.router.add_get("/api/my-progress", self.my_progress)
         app.router.add_post("/api/session-member", self.select_session_member)
         app.router.add_get("/api/member-search", self.member_search)
         app.router.add_get("/api/building-inspector-reports", self.building_inspector_reports)
@@ -984,6 +985,23 @@ class FrontlineWeb:
     async def session_member(self, request: web.Request) -> web.Response:
         _session, member = self._session_member(request)
         return web.json_response({"member": self._member_summary(member) if member else None})
+
+    async def my_progress(self, request: web.Request) -> web.Response:
+        from cogs.HLLInfLeaderboard import HLLInfLeaderboard
+        from member_progress import profile
+
+        _, member = self._session_member(request)
+        if member is None:
+            return web.json_response({"member": None})
+        diary = self.bot.get_cog("WarDiaryCog")
+        records = list(diary._get_match_records()) if diary else []
+        imports = dict(diary._stats_imports) if diary else {}
+        report = await asyncio.to_thread(
+            profile, member.id, HLLInfLeaderboard._is_leaderboard_eligible(member), records, imports
+        )
+        if not diary:
+            report["warnings"].append("War Diary is temporarily unavailable.")
+        return web.json_response({"member": self._member_summary(member), **report})
 
     async def member_search(self, request: web.Request) -> web.Response:
         if not self._allow_hllv_search(request):
@@ -1999,7 +2017,7 @@ class FrontlineWeb:
             path = CLAN_EMBLEM_PATH
         elif filename == "website_backg.webp":
             path = WEBSITE_BACKGROUND_PATH
-        elif filename in {"app.css", "app.js", "ratings.js", "report.js"}:
+        elif filename in {"app.css", "app.js", "ratings.js", "progress.js", "report.js"}:
             path = FRONTEND_DIR / filename
         else:
             raise web.HTTPNotFound()
