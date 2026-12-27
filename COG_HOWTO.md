@@ -324,7 +324,7 @@ Rules and notes: This cog has important nuance. Short LOAs are one-off, daily, o
 
 ### Monthly Desert Rat poster
 
-Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to appear. Both pages are included by default. Use `/diaryboard month:Dec 2026 page2:False` to post just the War Diary page for that run. Choose a recorded month from the suggestions or type a month and year. Each run posts a new public copy in that channel. The current month is labelled in progress. Manual copies leave scheduled delivery unchanged. The bot needs View Channel, Send Messages and Attach Files.
+Run `/diaryboard month:Dec 2026` in any 7DR channel where you want the poster to appear. All three pages are included by default. Set `page2:False` to omit HLL Records or `page3:False` to omit Specialist Awards. Set both to False to post only the War Diary page. Choose a recorded month from the suggestions or type a month and year. Each run posts a new public copy in that channel. The current month is labelled in progress. Manual copies leave scheduled delivery unchanged. The bot needs View Channel, Send Messages and Attach Files.
 
 At 09:00 UK time on the first day of each month, the bot posts the previous calendar month's results in [the results channel](https://discord.com/channels/1097913605082579024/1097984095411253279), starting with December 2026 on 1 January 2027. It checks again on startup and daily if the post failed or no player stats were available. Keep the scheduled delivery records in `wardiary_state.json` when migrating the bot to avoid duplicate posts.
 
@@ -332,7 +332,9 @@ Page one counts competitive and friendly matches by the date played in the War D
 
 Page two uses the last successful HLL Records snapshot inside the chosen month. It shows the five best H-Scores, infantry Kill ELOs, global infantry ranks and estimated win impacts, plus the five largest positive gains in H-Score, Kill ELO and places. Players without an H-Score receive no impact award for the API's default contribution. Months without ratings show dashes. A failure to render page two still allows page one to be sent.
 
-Deploy `diary_board.py`, `hll_ratings.py`, the dashboard assets including `ratings.js` and the four files `data/Vintage Rat Radio Poster1.png`, `data/Page 2 Awards and Climbing Ranks.png`, `data/BarlowCondensed-Bold.ttf` and `data/Bangers-Regular.ttf` alongside the cog. The bot checks `BOT_DATA_DIR` first and falls back to the repository's `data` directory.
+Page three ranks the top five positive totals for vehicles destroyed, satchel kills, grenade kills, offensive score and defensive score across the same matches as page one. Weapon awards use recorded kills with the named weapons. Missing data is never inferred from other scores. An asterisk marks incomplete coverage.
+
+Deploy `diary_board.py`, `hll_ratings.py`, the dashboard assets including `ratings.js` and the five files `data/Vintage Rat Radio Poster1.png`, `data/Page 2 Awards and Climbing Ranks.png`, `data/Desert Rat Specialist Awards.png`, `data/BarlowCondensed-Bold.ttf` and `data/Bangers-Regular.ttf` alongside the cog. The bot checks `BOT_DATA_DIR` first and falls back to the repository's `data` directory.
 
 ### HLL Records ratings
 

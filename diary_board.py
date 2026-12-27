@@ -24,6 +24,13 @@ PANELS = {
     "best_kills":       (104, 406, 478, (1005, 1028, 1052, 1076, 1100)),
     "kills_per_minute": (654, 959, 1028, (1005, 1028, 1052, 1076, 1100)),
 }
+SPECIALIST_PANELS = {
+    "vehicles_destroyed": (100, 351, 428, (653, 677, 701, 725, 749)),
+    "satchel_kills":      (603, 856, 932, (653, 677, 701, 725, 749)),
+    "grenade_kills":      (100, 351, 428, (911, 935, 959, 982, 1007)),
+    "offense":            (603, 856, 932, (911, 935, 959, 982, 1007)),
+    "defense":            (110, 718, 862, (1177, 1203, 1229, 1256, 1282)),
+}
 RATING_PANELS = {
     "hscore":      (95, 352, 428, (481, 504, 528, 552, 575)),
     "elo":         (595, 852, 928, (481, 504, 528, 552, 575)),
@@ -58,10 +65,10 @@ def month_options(records, query: str, today: date) -> list[str]:
             if all(term in month_label(period).casefold() for term in terms)][:25]
 
 
-def rankings(rows: list[dict]) -> dict[str, list[tuple[str, str]]]:
+def rankings(rows: list[dict], *, specialist=False) -> dict[str, list[tuple[str, str]]]:
     """Rank by unrounded values. Break a tie by service name, then player ID."""
     panels = {}
-    for key in (*PANELS, "matches"):
+    for key in (SPECIALIST_PANELS if specialist else (*PANELS, "matches")):
         entries = []
         for row in rows:
             if key == "kills_per_minute":
@@ -71,10 +78,10 @@ def rankings(rows: list[dict]) -> dict[str, list[tuple[str, str]]]:
                 label = f"{value:.2f}"
             else:
                 value = row.get(key)
-                if value is None:
+                if value is None or (specialist and value <= 0):
                     continue
                 label = f"{value:,}"
-                if key in ("combat", "support") and row["score_matches"][key] < row["matches"]:
+                if (specialist or key in ("combat", "support")) and row["score_matches"].get(key, 0) < row["matches"]:
                     label += "*"
             entries.append((-value, row["name"].casefold(), row["player_id"], row["name"], label))
         panels[key] = [(name, label) for _, _, _, name, label in sorted(entries)[:5]]
@@ -109,18 +116,25 @@ def _asset(filename: str) -> Path:
 
 
 def render_poster(period: date, board: dict) -> bytes:
-    return _render_page(period, rankings(board["rows"]), False)
+    return _render_page(period, rankings(board["rows"]), 1)
 
 
 def render_ratings_poster(period: date, board: dict) -> bytes:
-    return _render_page(period, rating_rankings(board["rows"]), True)
+    return _render_page(period, rating_rankings(board["rows"]), 2)
 
 
-def _render_page(period, entries, ratings):
-    filename = "Page 2 Awards and Climbing Ranks.png" if ratings else "Vintage Rat Radio Poster1.png"
+def render_specialist_poster(period: date, board: dict) -> bytes:
+    return _render_page(period, rankings(board["rows"], specialist=True), 3)
+
+
+def _render_page(period, entries, page):
+    filename, expected, panels = {
+        1: ("Vintage Rat Radio Poster1.png", (1122, 1402), PANELS),
+        2: ("Page 2 Awards and Climbing Ranks.png", (1024, 1536), RATING_PANELS),
+        3: ("Desert Rat Specialist Awards.png", (1024, 1536), SPECIALIST_PANELS),
+    }[page]
     with Image.open(_asset(filename)) as template:
         poster = template.convert("RGB")
-    expected = (1024, 1536) if ratings else (1122, 1402)
     if poster.size != expected:
         raise ValueError(f"{filename} must be {expected[0]} by {expected[1]} pixels.")
 
@@ -143,7 +157,9 @@ def _render_page(period, entries, ratings):
         pos = (round(x - mask.width / 2) if centre else x, round(y - mask.height / 2))
         poster.paste("#811911" if title else "#21170f", pos, mask)
 
-    if ratings:
+    if page == 3:
+        print_text(month_label(period).upper(), 542, 179, 216, 27, centre=True, title=True, angle=2.3)
+    elif page == 2:
         print_text(month_label(period).upper(), 489, 166, 270, 25, centre=True, title=True, angle=2.7)
     else:
         print_text(month_label(period).upper(), 548, 200, 278, 31, centre=True, title=True, angle=3.1)
@@ -157,7 +173,7 @@ def _render_page(period, entries, ratings):
             draw.line((x, 1363, x, 1391), fill="#8b5534", width=1)
             print_text(name, x + 9, 1377, 143, 16)
             print_text(value, x + 171, 1377, 30, 18, centre=True, title=True)
-    for key, (start, end, centre, lines) in (RATING_PANELS if ratings else PANELS).items():
+    for key, (start, end, centre, lines) in panels.items():
         leaders = entries[key]
         for index, y in enumerate(lines):
             name, value = leaders[index] if index < len(leaders) else ("—", "—")

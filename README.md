@@ -133,7 +133,7 @@ features from starting. Slash commands are synchronized once during startup.
 - Event displays, content posting, greeting flows, and embeds
 - HLL scoreboards
 - War Diary kills leaderboard on the website and `/wardiary_leaderboard`, with staff corrections through `/wardiary_edit`
-- Monthly two-page Desert Rat posters in the [7DR results channel](https://discord.com/channels/1097913605082579024/1097984095411253279) at 09:00 UK time on the 1st. Use `/diaryboard month:Dec 2026` for a separate copy.
+- Monthly three-page Desert Rat posters in the [7DR results channel](https://discord.com/channels/1097913605082579024/1097984095411253279) at 09:00 UK time on the 1st. Use `/diaryboard month:Dec 2026` for a separate copy.
 - HLL Records ratings for linked Basic Trained members. View Global Ratings and Player Progression on HLL Frontline, or select **My Performance** on the Discord panel for your private summary. Back up `data/hll_ratings.db` to keep daily history.
 - LOA, birthdays, certificates, and other clan support workflows
 

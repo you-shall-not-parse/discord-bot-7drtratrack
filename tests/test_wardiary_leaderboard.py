@@ -94,6 +94,27 @@ def test_score_totals_and_missing_data():
     assert row["kills_per_minute"] == 1.2
 
 
+def test_vehicles_and_monthly_explosives_use_separate_counts_and_mark_missing_data():
+    records, imports = [], {}
+    for game, vehicles in enumerate([3, 0, None, True, -1], 10):
+        link = f"https://stats.example.com/games/{game}"
+        records.append({**match(), "stats_link": link})
+        source = source_url(link)
+        payload = export(identity=game)
+        payload["result"]["player_stats"][0].update(
+            vehicle_kills=28, vehicles_destroyed=vehicles,
+            weapons={"M24 Stielhandgranate": 2, "Mk2 Grenade": 1, "Mills Bomb": 1,
+                     "RG-42 GRENADE": 1, "No.82 Grenade": 1, "Satchel": 1,
+                     "SATCHEL CHARGE": 2, "BOMBING RUN": 2, "M1 GARAND W/ M7 RGL": 1})
+        imports[source] = dict(updated_at="2026", rows=parse_export(payload, source))
+    row = leaderboard(records, imports, year=2026, month=8)["rows"][0]
+    assert row["vehicles_destroyed"] == 3
+    assert row["score_matches"]["vehicles_destroyed"] == 2
+    assert row["grenade_kills"] == 30 and row["satchel_kills"] == 15
+    assert row["score_matches"]["grenade_kills"] == 5
+    assert leaderboard(records[2:], imports)["rows"][0]["vehicles_destroyed"] is None
+
+
 def test_weapons_rank_by_7dr_kills_and_limit_players_and_weapons():
     source = source_url(match()["stats_link"])
     players = [
@@ -119,7 +140,7 @@ def test_2027_uses_played_date_and_aggregates_weapons_across_matches():
         link = f"https://stats.example.com/games/{game}"
         records.append({**match(), "stats_link": link, "match_date": date})
         payload = export(identity=game)
-        payload["result"]["player_stats"][0].update(weapons={"MG42": 2}, combat=30)
+        payload["result"]["player_stats"][0].update(weapons={"MG42": 2}, combat=30, vehicles_destroyed=3)
         imports[source_url(link)] = dict(updated_at="2028-01-02", rows=parse_export(payload, source_url(link)))
     cog, _, _, _ = make_editor()
     cog._get_match_records = lambda: records
@@ -129,6 +150,8 @@ def test_2027_uses_played_date_and_aggregates_weapons_across_matches():
     assert annual["recorded"] == annual["imported"] == 2
     assert annual["rows"][0]["kills"] == 24
     assert annual["rows"][0]["combat"] == 60
+    assert annual["rows"][0]["vehicles_destroyed"] == 6
+    assert payload["kills_leaderboard"]["rows"][0]["vehicles_destroyed"] == 15
     assert annual["top_weapons"][0]["leaders"][0]["kills"] == 4
     assert payload["kills_leaderboard"]["weapon_kills"] == 10
     assert leaderboard(records, imports, year=2029)["top_weapons"] == []

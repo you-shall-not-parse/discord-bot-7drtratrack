@@ -9,6 +9,12 @@ from urllib.parse import parse_qs, urlparse
 from aiohttp.resolver import DefaultResolver
 
 SCORES = ("combat", "offense", "defense", "support")
+TOTAL_FIELDS = (*SCORES, "vehicles_destroyed")
+GRENADE_WEAPONS = {"MK2 GRENADE", "MK 2 GRENADE", "MK II GRENADE", "M24 STIELHANDGRANATE",
+                   "M24 GRENADE", "MILLS BOMB", "NO.82 GRENADE", "NO. 82 GRENADE", "RG-42 GRENADE",
+                   "RGD-33 GRENADE", "F1 GRENADE", "FRAG GRENADE", "GRENADE"}
+SATCHEL_WEAPONS = {"SATCHEL", "SATCHEL CHARGE"}
+WEAPON_AWARDS = {"grenade_kills": GRENADE_WEAPONS, "satchel_kills": SATCHEL_WEAPONS}
 
 
 # Verified against the December 2026 7DR export by UUID, end time, roster size
@@ -111,6 +117,9 @@ def parse_export(payload, source):
         if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in values):
             raise ValueError("Invalid player totals")
         scores = {key: player[key] if type(player.get(key)) is int else None for key in SCORES}
+        # vehicle_kills counts kills from a vehicle, not vehicles destroyed.
+        vehicles = player.get("vehicles_destroyed")
+        scores["vehicles_destroyed"] = vehicles if type(vehicles) is int and vehicles >= 0 else None
         rows.append(dict(player_id=identity, name=str(player.get("player") or "Unknown player"),
                          kills=values[0], deaths=values[1], seconds=values[2],
                          weapons=weapon_counts(player.get("weapons")), **scores))
@@ -170,7 +179,7 @@ def enrich_archive(previous, rows):
     for old in previous:
         new = by_id.get(old["player_id"].casefold(), {})
         row = old.copy()
-        for key in (*SCORES, "weapons"):
+        for key in (*TOTAL_FIELDS, "weapons"):
             if row.get(key) is None and new.get(key) is not None:
                 row[key] = new[key]
         enriched.append(row)
@@ -226,14 +235,21 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None, mo
             total["name"] = row["name"]
             if month is not None:
                 total["best_kills"] = max(total.get("best_kills", 0), row["kills"])
-            for weapon, count in (row.get("weapons") or {}).items():
+            counts = row.get("weapons") or {}
+            for weapon, count in counts.items():
                 weapons[weapon][row["player_id"]] += count
+            coverage = total["score_matches"]
+            if month is not None and (counts or row["kills"] == 0):
+                for key, labels in WEAPON_AWARDS.items():
+                    total[key] = total.get(key, 0) + sum(counts.get(label, 0) for label in labels)
+                    if sum(counts.values()) >= row["kills"]:
+                        coverage[key] = coverage.get(key, 0) + 1
             for key in ("kills", "deaths", "seconds"):
                 total[key] += row[key]
-            for key in SCORES:
+            for key in TOTAL_FIELDS:
                 if row.get(key) is not None:
                     total[key] = total.get(key, 0) + row[key]
-                    total["score_matches"][key] += 1
+                    coverage[key] = coverage.get(key, 0) + 1
             total["matches"] += 1
     rows = sorted(totals.values(), key=lambda row: (-row["kills"], row["name"].casefold(), row["player_id"]))
     last_kills, rank = None, 0
@@ -243,7 +259,7 @@ def leaderboard(records, imports, known_ids=(), *, clan_only=True, year=None, mo
         last_kills = row["kills"]
         row.update(rank=rank, kd=round(row["kills"] / row["deaths"], 2) if row["deaths"] else None,
                    kills_per_minute=round(row["kills"] * 60 / row["seconds"], 2) if row["seconds"] else None)
-        for key in SCORES:
+        for key in TOTAL_FIELDS:
             row.setdefault(key, None)
     return dict(rows=rows, recorded=len(records), imported=len(valid),
                 top_weapons=top_weapons(weapons, totals),

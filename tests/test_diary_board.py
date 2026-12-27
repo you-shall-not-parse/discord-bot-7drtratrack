@@ -10,7 +10,7 @@ from PIL import Image, ImageChops
 
 from cogs.wardiary import DIARYBOARD_CHANNEL_ID, WarDiaryCog, _due_diary_month
 from config.common import MAIN_GUILD_ID, PROJECT_ROOT
-from diary_board import PANELS, caption, month_options, parse_month, rankings, render_poster
+from diary_board import PANELS, SPECIALIST_PANELS, caption, month_options, parse_month, rankings, render_poster, render_specialist_poster
 from war_diary_stats import leaderboard, source_url
 
 
@@ -61,6 +61,27 @@ def test_top_five_per_category_and_full_precision_kpm():
     assert all(len(panel) == 5 for panel in leaders.values())
     assert leaders["kills_per_minute"][:2] == [("[7DR] C", "1.00"), ("[7DR] B", "1.00")]
     assert leaders["matches"][0] == ("[7DR] A", "3")
+
+
+def test_specialist_awards_positive_top_five_and_template():
+    rows = [dict(name=name, player_id=name, matches=3,
+                 score_matches={k: 2 if name == "A" else 3 for k in SPECIALIST_PANELS},
+                 **{k: value for k in SPECIALIST_PANELS})
+            for name, value in zip("BACDEFGH", [8, 8, 6, 5, 4, 3, 0, None])]
+    leaders = rankings(rows, specialist=True)
+    assert all(v == [("A", "8*"), ("B", "8"), ("C", "6"), ("D", "5"), ("E", "4")] for v in leaders.values())
+    assert not any(rankings(rows[-2:], specialist=True).values())
+    png = render_specialist_poster(date(2026, 12, 1), {"rows": rows})
+    with Image.open(io.BytesIO(png)) as rendered, Image.open(
+        PROJECT_ROOT / "data" / "Desert Rat Specialist Awards.png"
+    ) as original:
+        diff = ImageChops.difference(original.convert("RGB"), rendered)
+        assert diff.crop((430, 160, 650, 198)).getbbox()
+        assert not diff.crop((0, 240, 1024, 520)).getbbox()
+        for start, end, centre, lines in SPECIALIST_PANELS.values():
+            for y in lines:
+                assert diff.crop((start, y-10, end, y+10)).getbbox()
+                assert diff.crop((centre-50, y-10, centre+50, y+10)).getbbox()
 
 
 def test_month_picker_uses_recorded_months_only():
@@ -135,7 +156,7 @@ def test_command_posts_here_and_scheduler_sends_fresh_results_once_in_target_cha
             interaction.response.defer.assert_awaited_once_with(thinking=True)
             preview = interaction.followup.send.await_args.kwargs
             assert "Month in progress" in preview["content"]
-            assert [f.filename for f in preview["files"]] == ["7dr-diaryboard-2026-12.png", "7dr-diaryboard-2026-12-page-2.png"]
+            assert [f.filename for f in preview["files"]] == ["7dr-diaryboard-2026-12.png", "7dr-diaryboard-2026-12-page-2.png", "7dr-diaryboard-2026-12-page-3.png"]
             assert "No HLL Records ratings" in preview["content"]
             assert not preview.get("ephemeral")
             cog.bot.get_channel.assert_not_called()
@@ -176,7 +197,7 @@ def test_manual_page_one_only_skips_ratings_and_leaves_schedule_untouched():
     with patch("cogs.wardiary.render_poster", return_value=b"image"), patch(
         "cogs.wardiary._utcnow", return_value=datetime(2026, 12, 23, tzinfo=timezone.utc)
     ), patch("hll_ratings.standings") as standings, patch("cogs.wardiary.render_ratings_poster") as render:
-        asyncio.run(WarDiaryCog.diaryboard.callback(cog, interaction, "Dec 2026", page2=False))
+        asyncio.run(WarDiaryCog.diaryboard.callback(cog, interaction, "Dec 2026", page2=False, page3=False))
     standings.assert_not_called()
     render.assert_not_called()
     preview = interaction.followup.send.await_args.kwargs
@@ -194,7 +215,8 @@ def test_ratings_failure_still_sends_war_diary_page():
             "hll_ratings.standings", side_effect=OSError("offline")
         ):
             await cog._publish_diaryboard(date(2026, 12, 1))
-        assert len(channel.send.await_args.kwargs["files"]) == 1
+        files = channel.send.await_args.kwargs["files"]
+        assert len(files) == 2 and files[-1].filename.endswith("-page-3.png")
         assert "temporarily unavailable" in channel.send.await_args.kwargs["content"]
     asyncio.run(run())
 

@@ -11,7 +11,7 @@ const warBoards = [
 ];
 const WAR_LEADERBOARD_COLUMNS = [
   ["rank", "Rank"], ["name", "Player"], ["kills", "Kills"], ["deaths", "Deaths"],
-  ["kd", "K/D"], ["kills_per_minute", "KPM"], ["combat", "Combat"],
+  ["kd", "K/D"], ["kills_per_minute", "KPM"], ["vehicles_destroyed", "Vehicles destroyed"], ["combat", "Combat"],
   ["offense", "Offensive"], ["defense", "Defensive"], ["support", "Support"], ["matches", "Matches"]
 ];
 let gameRequestOptions = null;
@@ -466,7 +466,7 @@ function renderWarDiaryLeaderboard({ prefix, field, sort: warLeaderboardSort }) 
       const count = row.score_matches?.[key];
       const formatted = key === "kills_per_minute" ? value.toFixed(2) : value.toLocaleString("en-GB");
       return count != null && count < row.matches
-        ? `<td title="Score available for ${count} of ${row.matches} matches">${formatted}*</td>`
+        ? `<td title="Recorded in ${count} of ${row.matches} matches">${formatted}*</td>`
         : `<td>${formatted}</td>`;
     });
     return `<tr>${cells.join("")}</tr>`;

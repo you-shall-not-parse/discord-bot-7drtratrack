@@ -289,7 +289,7 @@ def test_january_delivery_selects_december_ratings():
     with patch("cogs.wardiary.render_poster", return_value=b"page1"), patch(
         "cogs.wardiary.render_ratings_poster", return_value=b"page2"
     ) as render:
-        asyncio.run(cog._send_diaryboard(date(2026, 12, 1), board, send))
+        asyncio.run(cog._send_diaryboard(date(2026, 12, 1), board, send, page3=False))
     assert render.call_args.args[1]["rows"][0]["hscore_gain"] == 250
     assert "2026-12-31" in send.await_args.kwargs["content"]
     assert len(send.await_args.kwargs["files"]) == 2

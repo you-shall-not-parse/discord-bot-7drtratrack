@@ -42,7 +42,7 @@ def test_frontend_assets_exist_and_are_wired() -> None:
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in login
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in report
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in admin
-    assert '<script defer src="/assets/app.js?v=24"></script>' in index
+    assert '<script defer src="/assets/app.js?v=25"></script>' in index
     assert '<script defer src="/assets/ratings.js?v=2"></script>' in index
     assert 'data-view="global-ratings"' in index and 'data-view="player-progression"' in index
     assert '/api/hll-ratings' in (FRONTEND_DIR / "ratings.js").read_text(encoding="utf-8")

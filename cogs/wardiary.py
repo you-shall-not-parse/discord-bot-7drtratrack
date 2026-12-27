@@ -22,7 +22,7 @@ from state_io import atomic_json_dump
 from config.common import CLAN_NAMES_PATH, MAIN_GUILD_ID, SCOREBOARD_FONT_PATH
 from config.hll_API_config import bifrost_stats_host, retired_stats_host
 from data_paths import data_path
-from diary_board import caption, month_label, month_options, parse_month, render_poster, render_ratings_poster
+from diary_board import caption, month_label, month_options, parse_month, render_poster, render_ratings_poster, render_specialist_poster
 import hll_ratings
 
 
@@ -1422,13 +1422,16 @@ class WarDiaryCog(commands.Cog):
 					# Older exports were cached before weapon breakdowns were collected.
 					weapon_backfill = cached and "weapons" not in previous["rows"][0]
 					first_weapon_attempt = weapon_backfill and not previous.get("weapons_attempted")
-					if archive and not (backfill or first_weapon_attempt or (weapon_backfill and previous.get("error"))):
+					vehicle_backfill = cached and "vehicles_destroyed" not in previous["rows"][0]
+					first_vehicle_attempt = vehicle_backfill and not previous.get("vehicles_attempted")
+					if archive and not (backfill or first_weapon_attempt or first_vehicle_attempt or
+					                    ((weapon_backfill or vehicle_backfill) and previous.get("error"))):
 						continue
 					try:
 						age = (_utcnow() - datetime.fromisoformat(previous["attempted_at"])).total_seconds()
 						first_backfill = backfill and not previous.get("score_attempted")
 						retry_after = 900 if previous.get("error") and not archive else 86400
-						if not rerouted and not first_backfill and not first_weapon_attempt and age < retry_after:
+						if not (rerouted or first_backfill or first_weapon_attempt or first_vehicle_attempt) and age < retry_after:
 							continue
 					except (KeyError, ValueError, TypeError):
 						pass
@@ -1443,6 +1446,7 @@ class WarDiaryCog(commands.Cog):
 						log.warning("War Diary stats import failed for %s: %s", target, exc)
 					updated["attempted_source"] = target
 					updated["weapons_attempted"] = True
+					updated["vehicles_attempted"] = True
 					if backfill:
 						updated["score_attempted"] = True
 					atomic_json_dump(STATS_STATE_PATH, {**self._stats_imports, source: updated})
@@ -2069,19 +2073,20 @@ class WarDiaryCog(commands.Cog):
 		await interaction.followup.send(message, ephemeral=True)
 
 	async def _send_diaryboard(
-		self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]], *, page2: bool = True
+		self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]], *,
+		page2: bool = True, page3: bool = True
 	) -> discord.Message:
 		"""Send an independent copy, leaving scheduled delivery tracking to the scheduler."""
 		png = await asyncio.to_thread(render_poster, period, board)
 		content = caption(period, board)
 		if period == _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date().replace(day=1):
 			content += "\nMonth in progress. These results are provisional."
-		pages = [(png, "7DR War Diary")]
+		pages = [(1, png, "7DR War Diary")]
 		if page2:
 			try:
 				ratings = await asyncio.to_thread(hll_ratings.standings, period)
 				second = await asyncio.to_thread(render_ratings_poster, period, ratings)
-				pages.append((second, "7DR global HLL Records awards"))
+				pages.append((2, second, "7DR global HLL Records awards"))
 				if ratings["day"]:
 					content += f"\nPage 2 · HLL Records standings on {ratings['day']}."
 					if ratings["baseline"]:
@@ -2093,10 +2098,18 @@ class WarDiaryCog(commands.Cog):
 			except Exception:
 				log.exception("Could not prepare the ratings page for %s", period)
 				content += "\nThe HLL Records page is temporarily unavailable."
+		if page3:
+			try:
+				third = await asyncio.to_thread(render_specialist_poster, period, board)
+				pages.append((3, third, "7DR Specialist Awards"))
+				content += "\nPage 3 · Specialist Awards. * Partial total. A dash means no qualifying result."
+			except Exception:
+				log.exception("Could not prepare the specialist page for %s", period)
+				content += "\nThe Specialist Awards page is temporarily unavailable."
 		with ExitStack() as stack:
 			files = []
-			for index, (image, title) in enumerate(pages, 1):
-				suffix = "" if index == 1 else "-page-2"
+			for index, image, title in pages:
+				suffix = "" if index == 1 else f"-page-{index}"
 				attachment = discord.File(io.BytesIO(image), filename=f"7dr-diaryboard-{period:%Y-%m}{suffix}.png",
 				                          description=f"{title} for {month_label(period)}, page {index}")
 				files.append(stack.enter_context(closing(attachment)))
@@ -2140,8 +2153,9 @@ class WarDiaryCog(commands.Cog):
 	@app_commands.command(name="diaryboard", description="Post a copy of a monthly 7DR War Diary poster in this channel.")
 	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
 	@app_commands.describe(month="Choose a calendar month, for example Dec 2026.",
-	                       page2="Include the HLL Records ratings page (default True).")
-	async def diaryboard(self, interaction: discord.Interaction, month: str, page2: bool = True) -> None:
+	                       page2="Include the HLL Records ratings page (default True).",
+	                       page3="Include the Specialist Awards page (default True).")
+	async def diaryboard(self, interaction: discord.Interaction, month: str, page2: bool = True, page3: bool = True) -> None:
 		today = _utcnow().astimezone(DIARYBOARD_TIME.tzinfo).date()
 		try:
 			period = parse_month(month)
@@ -2159,7 +2173,7 @@ class WarDiaryCog(commands.Cog):
 			return
 		await interaction.response.defer(thinking=True)
 		try:
-			await self._send_diaryboard(period, board, interaction.followup.send, page2=page2)
+			await self._send_diaryboard(period, board, interaction.followup.send, page2=page2, page3=page3)
 			return
 		except discord.HTTPException:
 			log.exception("Discord rejected the War Diary poster")
