@@ -139,7 +139,7 @@ def test_uk_day_replacement_and_atomic_rollback():
     morning = datetime(2027, 6, 30, 23, 10, tzinfo=timezone.utc)
     ratings.save_snapshot(morning, [player()])
     assert ratings.standings()["day"] == "2027-07-01"
-    save("2027-07-01", player(overallRating=1600))
+    save("2027-07-01", player(overallRating=1600, lastSeen="2027-07-01T12:00:00Z"))
     with pytest.raises(sqlite3.IntegrityError):
         save("2027-07-01", player(), player())
     assert len(ratings.history("clan")) == 1
@@ -174,13 +174,33 @@ def test_ratings_web_endpoint_serves_only_saved_data():
     def call(**query):
         return asyncio.run(web.hll_ratings(SimpleNamespace(query=query)))
 
-    result = call()
+    with patch("hll_ratings.datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime(2026, 12, 27, tzinfo=ratings.UK)
+        result = call()
     assert result.status == 200 and "secret-id" not in result.text
     payload = json.loads(result.text)
     assert "403" in payload["warning"]
     history = json.loads(call(player=payload["rows"][0]["player"]).text)["history"]
     assert history[0]["hscore"] == 1350
     assert call(player="invalid").status == 400
+
+
+def test_active_leaderboard_uses_uk_calendar_months_and_retains_history():
+    assert ratings.activity_cutoff(date(2028, 4, 30)) == date(2028, 2, 29)
+    assert ratings.activity_cutoff(date(2027, 1, 31)) == date(2026, 11, 30)
+    save("2026-12-27", player("active", lastSeen="2026-10-27T00:00:00Z"),
+         player("older", overallRating=1700, lastSeen="2026-10-26T23:59:59Z"),
+         player("missing", overallRating=1800, lastSeen=None), player("bad", lastSeen="invalid"))
+    with patch("hll_ratings.datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime(2026, 12, 27, tzinfo=ratings.UK)
+        board = ratings.standings(active_only=True)
+        assert [(r["name"], r["clan_rank"]) for r in board["rows"]] == [("Pte active", 1)]
+        clock.now.return_value = datetime(2026, 12, 28, tzinfo=ratings.UK)
+        assert ratings.standings(active_only=True)["rows"] == []
+    assert ratings.history("clan")[0]["rated"] == 1
+    assert ratings.history(ratings.player_key("older"))[0]["clan_rank"] is None
+    assert ratings.history(ratings.player_key("active"))[0]["clan_rank"] == 1
+    assert len(ratings.standings()["rows"]) == 4
 
 
 def test_only_one_daily_refresh_at_2350_uk_even_on_restart():
@@ -284,9 +304,23 @@ def test_daily_clan_rank_matches_standings_including_ties_and_unrated():
         assert next(r["clan_rank"] for r in ratings.standings()["rows"] if r["player"] == key) == expected[-1]
 
 
+def test_rat_tiers_in_existing_snapshots_and_global_scale():
+    labels = ["Support Rat", "Scrapper Rat", "Hunter Rat", "Cutthroat Rat"]
+    raw = ["Average", "capable", "SKILLED", "Highly Skilled", "highly_skilled", "unknown"]
+    save("2026-12-17", *(player(str(i), skillTier=tier) for i, tier in enumerate(raw)))
+    rows = ratings.standings()["rows"]
+    assert [r["tier"] for r in rows] == labels + ["Cutthroat Rat", ""]
+    assert [r["tier_order"] for r in rows] == [1, 2, 3, 4, 4, None]
+    html = (PROJECT_ROOT / "liberationapp/frontend/index.html").read_text(encoding="utf8")
+    section = html.split('id="global-ratings"', 1)[1].split("</section>", 1)[0]
+    assert [section.index(label) for label in labels] == sorted(section.index(label) for label in labels)
+    assert not any(tier.lower() in section.lower() for tier in raw[:4])
+    assert "Win ELO" in section and "armour" in section
+
+
 def test_private_performance_button():
     interaction = SimpleNamespace(user=SimpleNamespace(id=30), response=AsyncMock(), followup=AsyncMock())
-    save("2026-12-17", player())
+    save("2026-12-17", player(skillTier="Skilled"))
     async def click():
         view = ProgressView(None)
         assert view.ratings.label == "My Performance"
@@ -299,3 +333,4 @@ def test_private_performance_button():
         fields = interaction.followup.send.await_args.kwargs["embed"].fields
         assert fields[0].value == "1,350"
         assert fields[1].name == "7DR rank" and fields[1].value == "1"
+        assert fields[-1].value == "Hunter Rat"

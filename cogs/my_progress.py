@@ -25,6 +25,8 @@ PROGRESS_URL = "https://hllfrontline.com/?view=my-performance"
 STATE = Path(data_path("my_progress_state.json"))
 QUIET = discord.AllowedMentions.none()
 log = logging.getLogger(__name__)
+RATING_NOTE = ("HLL Records plans to replace H-Score with Win ELO. "
+               "Current ratings don’t fully reflect what armour crews contribute.")
 
 
 def trained(member):
@@ -60,6 +62,7 @@ def panel_embed(members, mapping):
     pin = os.getenv("APPPIN", "")
     if len(pin) >= 8 and pin != os.getenv("FRONTLINE_ADMIN_PIN", "").strip():
         embed.add_field(name="Website PIN · keep within 7DR", value=f"`{pin}`", inline=False)
+    embed.add_field(name="About the ratings", value=RATING_NOTE, inline=False)
     embed.add_field(name="Basic Trained", value=f"{len(members)-len(missing)} of {len(members)} linked")
     embed.add_field(name="Missing T17 ID", value=str(len(missing)))
     # Discord mentions display current names. Suppress notifications on every send/edit.
@@ -126,6 +129,8 @@ class ProgressView(discord.ui.View):
             value = row[key]
             label = "—" if value is None else format(value, "+,.2f" if key.endswith("_gain") else ",.2f").rstrip("0").rstrip(".")
             embed.add_field(name=title, value=label)
+        embed.add_field(name="7DR tier", value=row["tier"] or "—")
+        embed.set_footer(text=RATING_NOTE)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @discord.ui.button(label="My T17 status", custom_id="7dr:progress:status")

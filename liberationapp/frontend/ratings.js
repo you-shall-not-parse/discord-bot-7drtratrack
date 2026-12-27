@@ -24,9 +24,9 @@
     const top = scores.slice(0, 50);
     $("#ratings-summary").innerHTML = [
       stat("H-Score coverage", `${scores.length} / ${board.rows.length}`),
-      stat("Average H-Score", number(average(scores))),
-      stat("Top 50 average", top.length === 50 ? number(average(top)) : "—"),
-      stat("Average Kill ELO", number(average(elo))),
+      stat("Mean H-Score", number(average(scores))),
+      stat("Top 50 mean H-Score", top.length === 50 ? number(average(top)) : "—"),
+      stat("Mean Kill ELO", number(average(elo))),
       stat("Global top 1,000", number(board.rows.filter(r => r.rank != null && r.rank <= 1000).length)),
       stat("H-Score improved", measured ? `${improved} / ${measured}` : "—"),
       stat("Mean H-Score change", change(average(board.rows.map(r => r.hscore_gain).filter(x => x != null))))
@@ -46,7 +46,8 @@
     const status = $("#ratings-status-filter").value;
     const rows = board.rows.filter(row => (!status || row.status === status) && row.name.toLowerCase().includes(query));
     rows.sort((a, b) => {
-      const x = a[sort.key] === "" ? null : a[sort.key], y = b[sort.key] === "" ? null : b[sort.key];
+      const key = sort.key === "tier" ? "tier_order" : sort.key;
+      const x = a[key] === "" ? null : a[key], y = b[key] === "" ? null : b[key];
       if (x == null && y != null) return 1;
       if (y == null && x != null) return -1;
       const difference = x == null ? 0 : typeof x === "number" ? x - y : x.localeCompare(y, "en", { numeric: true });
@@ -154,11 +155,13 @@
       loading = true;
       try {
         const data = await apiJson("/api/hll-ratings", { signal: AbortSignal.timeout(12000) });
-        const changed = !board || board.captured !== data.captured;
+        const changed = !board || board.captured !== data.captured || board.active_since !== data.active_since;
         board = data;
         lastCheck = Date.now();
         const info = data.day ? "Last saved " + dateText(data.day) + "." : "Waiting for the first successful HLL Records snapshot.";
-        $("#ratings-status").textContent = $("#progress-status").textContent = [data.warning,info].filter(Boolean).join(" ");
+        const scope = data.active_since ? `Showing players seen by HLL Records since ${dateText(data.active_since)} (last two months).` : "";
+        const empty = data.day && !data.rows.length ? "No players qualify yet." : "";
+        $("#ratings-status").textContent = $("#progress-status").textContent = [data.warning, info, scope, empty].filter(Boolean).join(" ");
         $("#ratings-body").hidden = $("#progress-body").hidden = !data.rows.length;
         if (changed && data.rows.length) {
           renderGlobal();

@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/app.css?v=26">
+  <link rel="stylesheet" href="/assets/app.css?v=27">
   <script defer src="/assets/app.js?v=24"></script>
-  <script defer src="/assets/ratings.js?v=1"></script>
+  <script defer src="/assets/ratings.js?v=2"></script>
   <script defer src="/assets/progress.js?v=2"></script>
 </head>
 <body class="hub">
@@ -161,6 +161,13 @@
 
     <section id="global-ratings" class="dashboard-view" hidden>
       <div class="section-heading"><div><p class="eyebrow">HLL RECORDS · 7DR</p><h2>Global ratings</h2></div><p>Ratings across tracked Hell Let Loose servers. Select a player to see their history. Global rank is for infantry kills.</p></div>
+      <div class="rat-scale">
+        <h3>7DR H-Score tiers</h3>
+        <ol aria-label="7DR H-Score tiers in ascending order">
+          <li>Support Rat</li><li>Scrapper Rat</li><li>Hunter Rat</li><li>Cutthroat Rat</li>
+        </ol>
+        <p>HLL Records plans to replace H-Score with Win ELO. Current ratings don’t fully reflect what armour crews contribute.</p>
+      </div>
       <p id="ratings-status" class="muted-copy" role="status">Loading ratings…</p>
       <div id="ratings-body" hidden>
         <div id="ratings-summary" class="rating-summary"></div>

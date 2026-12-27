@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from calendar import monthrange
 import hashlib
 import json
 import math
@@ -26,6 +27,12 @@ DB_PATH = data_path("hll_ratings.db")
 UK = ZoneInfo("Europe/London")
 CAPTURE_TIME = time(23, 50, tzinfo=UK)
 METRICS = ("hscore", "elo", "rank")
+RAT_TIERS = {
+    "average": (1, "Support Rat"),
+    "capable": (2, "Scrapper Rat"),
+    "skilled": (3, "Hunter Rat"),
+    "highlyskilled": (4, "Cutthroat Rat"),
+}
 
 
 def roster(user_id: int | None = None) -> dict[str, str]:
@@ -163,7 +170,20 @@ async def refresh(*, manual: bool = False) -> bool:
     return True
 
 
-def standings(period: date | None = None) -> dict:
+def activity_cutoff(day: date) -> date:
+    year, month = divmod(day.year * 12 + day.month - 3, 12)
+    return date(year, month + 1, min(day.day, monthrange(year, month + 1)[1]))
+
+
+def _recent(last_seen: str | None, cutoff: date) -> bool:
+    try:
+        seen = datetime.fromisoformat(last_seen)
+    except (TypeError, ValueError):
+        return False
+    return (seen.astimezone(UK) if seen.tzinfo else seen).date() >= cutoff
+
+
+def standings(period: date | None = None, *, active_only: bool = False) -> dict:
     """Use only the last snapshot in the requested month, or the latest for the website."""
     with closing(_connect()) as db:
         if period is None:
@@ -188,18 +208,26 @@ def standings(period: date | None = None) -> dict:
                 if sample[field] is not None:
                     player.setdefault(field, sample[field])
         rows = [dict(row) for row in db.execute("SELECT * FROM snapshots WHERE day = ? ORDER BY name COLLATE NOCASE, player", (end,))]
+    captured = rows[0]["captured"]
+    cutoff = activity_cutoff(datetime.now(UK).date() if active_only and period is None else date.fromisoformat(end))
+    active = [row for row in rows if _recent(row["last_seen"], cutoff)]
+    if active_only:
+        rows = active
     places = {}
-    for place, score in enumerate(sorted((r["hscore"] for r in rows if r["hscore"] is not None), reverse=True), 1):
+    for place, score in enumerate(sorted((r["hscore"] for r in active if r["hscore"] is not None), reverse=True), 1):
         places.setdefault(score, place)
     for row in rows:
-        row["clan_rank"] = places.get(row["hscore"])
+        row["clan_rank"] = places.get(row["hscore"]) if _recent(row["last_seen"], cutoff) else None
+        # Translate on read so historic snapshots also use the clan's tier names.
+        tier = "".join(c for c in (row["tier"] or "").casefold() if c.isalnum())
+        row["tier_order"], row["tier"] = RAT_TIERS.get(tier, (None, ""))
         for field in METRICS:
             old = first.get(row["player"], {}).get(field)
             change = None
             if old is not None and row[field] is not None:
                 change = round((row[field] - old) * (-1 if field == "rank" else 1), 2)
             row[field + "_gain"] = change
-    return {"day": end, "baseline": baseline, "captured": rows[0]["captured"], "rows": rows}
+    return {"day": end, "baseline": baseline, "captured": captured, "rows": rows, "active_since": cutoff.isoformat()}
 
 
 def member_rating(user_id: int):
@@ -212,17 +240,20 @@ def member_rating(user_id: int):
 
 def history(player: str) -> list[dict]:
     with closing(_connect()) as db:
+        # Evaluate historical positions against the roster active on each saved day.
+        db.create_function("recent", 2, lambda seen, day: _recent(seen, activity_cutoff(date.fromisoformat(day))))
         if player == "clan":
             result = db.execute("""SELECT day, ROUND(AVG(hscore),2) hscore, ROUND(AVG(elo),2) elo,
                 ROUND(AVG(rank)) rank, ROUND(AVG(impact),2) impact, COUNT(hscore) rated
-                FROM snapshots GROUP BY day ORDER BY day""")
+                FROM snapshots WHERE recent(last_seen, day) GROUP BY day ORDER BY day""")
         else:
             # Match standings: equal H-Scores share a place, unrated players have none.
             result = db.execute("""
                 SELECT day, hscore, elo, rank, impact,
-                       CASE WHEN s.hscore IS NOT NULL THEN 1 + (
+                       CASE WHEN s.hscore IS NOT NULL AND recent(s.last_seen, s.day) THEN 1 + (
                            SELECT COUNT(*) FROM snapshots AS other
                            WHERE other.day = s.day AND other.hscore > s.hscore
+                             AND recent(other.last_seen, other.day)
                        ) END AS clan_rank
                 FROM snapshots AS s WHERE player = ? ORDER BY day
             """, (player,))

@@ -44,6 +44,7 @@ def test_panel_pin_missing_member_and_reuse(guild):
         embed = channel.send.await_args.kwargs["embed"]
         assert embed.title == "My Performance" and embed.url.endswith("?view=my-performance")
         text = str(embed.to_dict())
+        assert "Win ELO" in text and "armour" in text
         assert "test-user-pin" in text and "private-admin" not in text and "<@12>" in text
         assert not channel.send.await_args.kwargs["allowed_mentions"].users
         cog.lookup.set_manual_override(group.id, member.id, "a"*32, updated_by=4)

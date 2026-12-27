@@ -1745,7 +1745,7 @@ class FrontlineWeb:
                     return web.json_response({"error": "Invalid player selection."}, status=400)
                 series = await asyncio.to_thread(hll_ratings.history, player)
                 return web.json_response({"history": series})
-            board = await asyncio.to_thread(hll_ratings.standings)
+            board = await asyncio.to_thread(hll_ratings.standings, active_only=True)
             board["warning"] = getattr(self.bot.get_cog("WarDiaryCog"), "ratings_error", None)
             return web.json_response(board)
         except sqlite3.Error:

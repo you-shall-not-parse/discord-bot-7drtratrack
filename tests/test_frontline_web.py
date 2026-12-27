@@ -38,12 +38,12 @@ def test_frontend_assets_exist_and_are_wired() -> None:
 
     admin = (FRONTEND_DIR / "admin.html").read_text(encoding="utf-8")
 
-    assert '<link rel="stylesheet" href="/assets/app.css?v=26">' in index
+    assert '<link rel="stylesheet" href="/assets/app.css?v=27">' in index
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in login
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in report
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in admin
     assert '<script defer src="/assets/app.js?v=24"></script>' in index
-    assert '<script defer src="/assets/ratings.js?v=1"></script>' in index
+    assert '<script defer src="/assets/ratings.js?v=2"></script>' in index
     assert 'data-view="global-ratings"' in index and 'data-view="player-progression"' in index
     assert '/api/hll-ratings' in (FRONTEND_DIR / "ratings.js").read_text(encoding="utf-8")
     assert 'id="hub-nav"' in index and 'aria-controls="hub-nav"' in index
