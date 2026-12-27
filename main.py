@@ -59,7 +59,7 @@ EXTENSIONS = (
     "cogs.rank_directory",
     "cogs.hll_maps",
     "cogs.officer_info",
-    "cogs.mapvote",
+    # "cogs.mapvote",  # Temporarily disabled.
 )
 
 DISABLED_EXTENSIONS = ()

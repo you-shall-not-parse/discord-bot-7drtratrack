@@ -31,7 +31,11 @@ Rules and notes: Treat these as live-service controls. They are not normal membe
 
 Overview: Controls when the roster can or cannot be edited.
 
-Slash commands: `/lockroster`, `/unlockroster`.
+Slash commands: `/lockroster`, `/unlockroster`, `/clearroster`.
+
+Use `/clearroster` to remove the HellEU S5 role from all current holders. The same admins who can lock the roster can confirm the private prompt within 60 seconds. If the membership changes before confirmation, run the command again. The bot keeps the lock setting and other roles intact. It reports failed removals separately from problems updating the roster post.
+
+The bot needs Manage Roles and a role above HellEU S5. In channel `1459904650831724806`, check View Channel, Read Message History, Send Messages and Embed Links. If the post fails after roles are removed, restore access and refresh the roster by running the command again with zero members.
 
 How to use: Use `/lockroster` when a roster is final and `/unlockroster` when changes are allowed again.
 

@@ -28,13 +28,8 @@ LOCKED_DM_COOLDOWN_SECONDS = 60
 LOCK_REVERT_SUPPRESSION_SECONDS = 5
 AUDIT_LOG_LOOKBACK_SECONDS = 15
 
-ROSTER_DEFINITIONS = [
-    {
-        "key": "hell_eu_s5",
-        "title": "HellEU S5",
-        "role_id": 1547996166585581699,
-    }
-]
+HELL_EU_S5 = {"key": "hell_eu_s5", "title": "HellEU S5", "role_id": 1547996166585581699}
+ROSTER_DEFINITIONS = [HELL_EU_S5]
 
 RANK_ORDER: list[tuple[str, list[str]]] = DEFAULT_RANK_ORDER
 
@@ -46,6 +41,33 @@ def _can_manage_roster_lock(interaction: discord.Interaction) -> bool:
     return any(role.id in ROSTER_LOCK_ADMIN_ROLE_IDS for role in user.roles)
 
 
+class ClearRosterView(discord.ui.View):
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=60)
+        self.owner_id = owner_id
+        self.confirmed = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if (interaction.guild_id == GUILD_ID and interaction.user.id == self.owner_id
+                and _can_manage_roster_lock(interaction)):
+            return True
+        await interaction.response.send_message("You cannot confirm this roster change.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Clear HellEU S5", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if self.is_finished():
+            return
+        self.confirmed = True
+        self.stop()
+        await interaction.response.defer()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.defer()
+
+
 class Rosterizer(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -54,6 +76,7 @@ class Rosterizer(commands.Cog):
         self._ran_once = False
         self._update_task: asyncio.Task | None = None
         self._update_lock = asyncio.Lock()
+        self._pending_clears: set[int] = set()
         self._state = self._load_state()
         self._dm_last_sent: dict[int, float] = {}
         self._locked_revert_suppression: dict[int, float] = {}
@@ -221,7 +244,7 @@ class Rosterizer(commands.Cog):
         if channel is None:
             try:
                 channel = await self.bot.fetch_channel(OUTPUT_CHANNEL_ID)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            except discord.NotFound:
                 return None
         return channel if isinstance(channel, discord.TextChannel) else None
 
@@ -316,13 +339,17 @@ class Rosterizer(commands.Cog):
         return embeds
 
     async def _build_roster_entries(
-        self, guild: discord.Guild, roster: dict[str, int | str], *, force_resolve: bool = False
+        self, guild: discord.Guild, roster: dict[str, int | str], *, force_resolve: bool = False,
+        removed: set[int] | None = None,
     ) -> list[str]:
         role = guild.get_role(int(roster["role_id"]))
         if role is None:
             return [f"Role {roster['role_id']} not found."]
 
-        members = sorted(role.members, key=lambda member: member.display_name.lower())
+        members = sorted((m for m in role.members if not removed or m.id not in removed),
+                         key=lambda member: member.display_name.lower())
+        if not members:
+            return []
         resolved_members = self.lookup.resolved_members_for_role(guild.id, str(roster["key"]))
         t17_by_user_id = {
             entry["user_id"]: entry.get("t17_id")
@@ -331,7 +358,7 @@ class Rosterizer(commands.Cog):
         }
 
         missing_ids = [member.id for member in members if member.id not in t17_by_user_id]
-        if force_resolve or missing_ids:
+        if removed is None and (force_resolve or missing_ids):
             targets, _mapping, _unresolved = await self.lookup.resolve_members_for_role(
                 members,
                 role_name=str(roster["key"]),
@@ -348,16 +375,26 @@ class Rosterizer(commands.Cog):
         ranked_entries.sort(key=lambda item: (item[0], item[1].lower()))
         return [line for _, line in ranked_entries]
 
-    async def _sync_roster_messages(self, guild: discord.Guild, roster: dict[str, int | str], embeds: list[discord.Embed]) -> None:
+    async def _sync_roster_messages(self, guild: discord.Guild, roster: dict[str, int | str], embeds: list[discord.Embed]) -> bool:
+        try:
+            await self._publish_roster(guild, roster, embeds)
+            return True
+        except (discord.HTTPException, OSError, LookupError) as exc:
+            self.logger.warning("Roster %s could not update channel %s: %s", roster["title"], OUTPUT_CHANNEL_ID, exc)
+            return False
+
+    async def _publish_roster(self, guild, roster, embeds):
         channel = await self._resolve_output_channel(guild)
         if channel is None:
-            return
+            raise LookupError("Roster text channel unavailable")
 
         existing_messages: list[discord.Message] = []
         for message_id in self._get_roster_message_ids(guild.id, str(roster["key"])):
             try:
                 existing_messages.append(await channel.fetch_message(message_id))
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            except discord.NotFound as exc:
+                if exc.code != 10008:  # Only replace a confirmed missing message.
+                    raise
                 continue
 
         saved_ids: list[int] = []
@@ -367,12 +404,13 @@ class Rosterizer(commands.Cog):
                 await message.edit(embed=embed, content=None, allowed_mentions=discord.AllowedMentions.none())
             else:
                 message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                self._set_roster_message_ids(guild.id, str(roster["key"]), saved_ids + [message.id])
             saved_ids.append(message.id)
 
         for message in existing_messages[len(embeds):]:
             try:
                 await message.delete()
-            except (discord.Forbidden, discord.HTTPException):
+            except discord.NotFound:
                 continue
 
         self._set_roster_message_ids(guild.id, str(roster["key"]), saved_ids)
@@ -390,6 +428,91 @@ class Rosterizer(commands.Cog):
                 entries = await self._build_roster_entries(guild, roster, force_resolve=force_resolve)
                 embeds = self._build_roster_embeds(guild, str(roster["title"]), entries, is_locked=is_locked)
                 await self._sync_roster_messages(guild, roster, embeds)
+
+    @app_commands.command(name="clearroster", description="Remove the HellEU S5 role from everyone after confirmation.")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
+    @app_commands.check(_can_manage_roster_lock)
+    async def clearroster(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or guild.id != GUILD_ID:
+            await interaction.response.send_message("Use this command in 7DR.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not guild.chunked:
+            try:
+                await asyncio.wait_for(guild.chunk(), timeout=30)
+            except (TimeoutError, discord.DiscordException):
+                await interaction.edit_original_response(content="Could not load all members. No roles changed.")
+                return
+        role = guild.get_role(HELL_EU_S5["role_id"])
+        if role is None or not guild.chunked:
+            await interaction.edit_original_response(content="HellEU S5 role or member list unavailable. No roles changed.")
+            return
+        targets = {member.id for member in role.members}
+        if targets and (not guild.me.guild_permissions.manage_roles or not role.is_assignable()):
+            await interaction.edit_original_response(content="Check Manage Roles and place the bot role above HellEU S5.")
+            return
+        view = ClearRosterView(interaction.user.id)
+        await interaction.edit_original_response(
+            content=f"Remove {role.mention} from **{len(targets)}** members and refresh the roster? "
+                    "The lock setting will stay unchanged. Confirm within 60 seconds.",
+            view=view, allowed_mentions=discord.AllowedMentions.none(),
+        )
+        expired = await view.wait()
+        if expired or not view.confirmed:
+            reason = "Confirmation expired." if expired else "Cancelled."
+            await interaction.edit_original_response(content=f"{reason} No roles changed.", view=None)
+            return
+        await interaction.edit_original_response(content="Clearing HellEU S5…", view=None)
+        result = await self._clear_roster(guild, targets, interaction.user.id)
+        await interaction.edit_original_response(content=result, allowed_mentions=discord.AllowedMentions.none())
+
+    async def _clear_roster(self, guild: discord.Guild, targets: set[int], actor_id: int) -> str:
+        async with self._update_lock:
+            actor = guild.get_member(actor_id)
+            if actor is None or not any(r.id in ROSTER_LOCK_ADMIN_ROLE_IDS for r in actor.roles):
+                return "You no longer have permission to clear the roster. No roles changed."
+            role = guild.get_role(HELL_EU_S5["role_id"])
+            members = list(role.members) if role else []
+            if (not role or not guild.chunked or targets != {m.id for m in members}
+                    or targets.intersection(self._pending_clears)):
+                return "Roster changed or unavailable. No roles changed. Run /clearroster again."
+            removed = set()
+            failed = []
+            for member in members:
+                self._pending_clears.add(member.id)
+                try:
+                    await member.remove_roles(role, reason=f"HellEU S5 cleared by Discord user {actor_id}")
+                except discord.HTTPException as exc:
+                    self._pending_clears.discard(member.id)
+                    failed.append(member.id)
+                    self.logger.warning("HellEU S5 removal failed member_id=%s: %s", member.id, exc)
+                else:
+                    removed.add(member.id)
+                    # Discord may deliver the member update after the REST request finishes.
+                    asyncio.get_running_loop().call_later(60, self._pending_clears.discard, member.id)
+
+            entries = await self._build_roster_entries(guild, HELL_EU_S5, removed=removed)
+            embeds = self._build_roster_embeds(guild, HELL_EU_S5["title"], entries,
+                                               is_locked=self._is_roster_locked(guild.id))
+            published = await self._sync_roster_messages(guild, HELL_EU_S5, embeds)
+            result = f"HellEU S5 • Removed {len(removed)} of {len(targets)}. Failed {len(failed)}."
+            if failed:
+                result += "\n" + " ".join(f"<@{uid}>" for uid in failed[:30])
+                if len(failed) > 30:
+                    result += f" and {len(failed) - 30} more (see bot logs)."
+            if published:
+                result += f"\nRoster updated. {len(entries)} remaining."
+            else:
+                result += f"\nRoster post could not be updated. Check access to <#{OUTPUT_CHANNEL_ID}> and the bot logs."
+            return result
+
+    @clearroster.error
+    async def clearroster_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        if isinstance(error, app_commands.CheckFailure):
+            await interaction.response.send_message("You don't have permission to clear the roster.", ephemeral=True)
+            return
+        raise error
 
     @app_commands.command(name="lockroster", description="Lock the roster.")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
@@ -478,6 +601,12 @@ class Rosterizer(commands.Cog):
         tracked_role_ids = self._tracked_role_ids()
         before_tracked_ids = self._member_tracked_role_ids(before)
         after_tracked_ids = self._member_tracked_role_ids(after)
+
+        if (after.guild.id == GUILD_ID and after.id in self._pending_clears
+                and before_tracked_ids - after_tracked_ids == {HELL_EU_S5["role_id"]}
+                and not after_tracked_ids - before_tracked_ids):
+            self._pending_clears.discard(after.id)
+            return
 
         if self._is_locked_revert_suppressed(after.id):
             self.logger.info("roster_lock_suppressed member_id=%s", after.id)
