@@ -38,16 +38,16 @@ def test_frontend_assets_exist_and_are_wired() -> None:
 
     admin = (FRONTEND_DIR / "admin.html").read_text(encoding="utf-8")
 
-    assert '<link rel="stylesheet" href="/assets/app.css?v=25">' in index
+    assert '<link rel="stylesheet" href="/assets/app.css?v=26">' in index
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in login
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in report
     assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in admin
-    assert '<script defer src="/assets/app.js?v=23"></script>' in index
+    assert '<script defer src="/assets/app.js?v=24"></script>' in index
     assert '<script defer src="/assets/ratings.js?v=1"></script>' in index
     assert 'data-view="global-ratings"' in index and 'data-view="player-progression"' in index
     assert '/api/hll-ratings' in (FRONTEND_DIR / "ratings.js").read_text(encoding="utf-8")
     assert 'id="hub-nav"' in index and 'aria-controls="hub-nav"' in index
-    assert 'data-view="my-progress"' in index and 'src="/assets/progress.js?v=1"' in index
+    assert 'data-view="my-performance"' in index and 'src="/assets/progress.js?v=2"' in index
     assert 'src="/assets/emblem_7dr.png"' in index
     assert "7th Armoured Division" in index
     assert "<dialog" not in index

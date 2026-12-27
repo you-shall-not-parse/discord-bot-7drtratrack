@@ -450,7 +450,7 @@ footer { padding: 28px clamp(22px, 5vw, 72px); border-top: 1px solid var(--line)
 #hub-nav .tab { display: flex; align-items: center; justify-content: space-between; text-align: left; padding: 10px 12px; width: 100%; min-height: 40px; background: transparent; border: 0; border-left: 3px solid transparent; cursor: pointer; color: #c0c3b6; font: 500 13px/1.35 Inter,sans-serif; }
 #hub-nav .tab:hover, #nav-toggle:hover { background: #21251e; color: white; }
 #hub-nav .tab.active { border-color: var(--orange); color: var(--ink); background: #303327; }
-#open-progress { margin-bottom: 15px; color: var(--olive); }
+#open-performance { margin-bottom: 15px; color: var(--olive); }
 @media (min-width: 1081px) {
   .hub.nav-open { padding-left: var(--rail); }
   .hub.nav-open .topbar { margin-left: calc(-1 * var(--rail)); }
@@ -473,13 +473,13 @@ footer { padding: 28px clamp(22px, 5vw, 72px); border-top: 1px solid var(--line)
 @media (max-width: 445px) { .hub .brand span { display: none; } }
 @media (prefers-reduced-motion: reduce) { #hub-nav { transition: none; } }
 
-/* My Progress */
+/* My Performance */
 .profile-title, .progress-heading, .plot-range, .plot-summary { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .profile-title { padding: 6px 0 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
 .profile-title h2 { font-size: clamp(38px,5vw,66px); line-height: 1; margin: 0; overflow-wrap: anywhere; }
 .profile-title .eyebrow { margin-bottom: 9px; }
-#my-progress h3 { font-size: 25px; margin: 0; letter-spacing: .02em; }
-#my-progress select, #profile-select { padding: 10px 12px; font: 500 13px Inter,sans-serif; border: 1px solid #505440; background: #171911; cursor: pointer; color: var(--ink); }
+#my-performance h3 { font-size: 25px; margin: 0; letter-spacing: .02em; }
+#my-performance select, #profile-select { padding: 10px 12px; font: 500 13px Inter,sans-serif; border: 1px solid #505440; background: #171911; cursor: pointer; color: var(--ink); }
 .profile-totals, .profile-bests { display: grid; gap: 1px; grid-template-columns: repeat(5,minmax(0,1fr)); background: var(--line); border: 1px solid var(--line); margin: 15px 0 8px; }
 .profile-totals div,.profile-bests>div { padding: 16px; background: #1b1e16; }
 .profile-totals dt,.profile-bests small,.plot-range { color: #b9bcae; font-size: 10px; letter-spacing: .09em; text-transform: uppercase; }

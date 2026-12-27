@@ -217,6 +217,13 @@ def history(player: str) -> list[dict]:
                 ROUND(AVG(rank)) rank, ROUND(AVG(impact),2) impact, COUNT(hscore) rated
                 FROM snapshots GROUP BY day ORDER BY day""")
         else:
-            result = db.execute("""SELECT day,hscore,elo,rank,impact FROM snapshots
-                                   WHERE player=? ORDER BY day""", (player,))
+            # Match standings: equal H-Scores share a place, unrated players have none.
+            result = db.execute("""
+                SELECT day, hscore, elo, rank, impact,
+                       CASE WHEN s.hscore IS NOT NULL THEN 1 + (
+                           SELECT COUNT(*) FROM snapshots AS other
+                           WHERE other.day = s.day AND other.hscore > s.hscore
+                       ) END AS clan_rank
+                FROM snapshots AS s WHERE player = ? ORDER BY day
+            """, (player,))
         return [dict(row) for row in result]

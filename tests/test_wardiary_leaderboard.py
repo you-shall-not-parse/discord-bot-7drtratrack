@@ -483,7 +483,11 @@ def test_new_slash_commands_register_and_stats_worker_stops_on_unload():
             await bot.add_cog(cog)
             serialized = {command.name: command.to_dict(bot.tree) for command in bot.tree.get_commands()}
             assert "wardiary_leaderboard" in serialized
+            assert not {"myprogress", "myrating", "rating"}.intersection(serialized)
             from config import MAIN_GUILD_ID
+            assert not {"myprogress", "myrating", "rating"}.intersection(
+                command.name for command in bot.tree.get_commands(guild=discord.Object(id=MAIN_GUILD_ID))
+            )
             poster = bot.tree.get_command("diaryboard", guild=discord.Object(id=MAIN_GUILD_ID))
             assert poster.to_dict(bot.tree)["options"][0]["autocomplete"] is True
             options = serialized["wardiary_edit"]["options"]

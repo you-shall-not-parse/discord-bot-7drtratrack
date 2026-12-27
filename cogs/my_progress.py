@@ -1,4 +1,4 @@
-"""7DR My Progress panel and staff-reviewed T17 changes."""
+"""7DR My Performance panel and staff-reviewed T17 changes."""
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +11,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 
+import hll_ratings
 from clan_t17_lookup import ClanT17Lookup
 from cogs.t17_role_index import INDEX_CHANNEL_ID, SYNC_NOTIFICATION_CHANNEL_ID
 from cogs.t17_role_vips import ROLE_NAME
@@ -20,7 +21,7 @@ from data_paths import data_path
 from state_io import atomic_json_dump
 
 CHANNEL = 1586760356104114176
-PROGRESS_URL = "https://hllfrontline.com/?view=my-progress"
+PROGRESS_URL = "https://hllfrontline.com/?view=my-performance"
 STATE = Path(data_path("my_progress_state.json"))
 QUIET = discord.AllowedMentions.none()
 log = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ def taken(mapping, uid, pid):
 def panel_embed(members, mapping):
     missing = sorted((m for m in members if not current_id(mapping, m.id)), key=lambda m: m.display_name.casefold())
     embed = discord.Embed(
-        title="My Progress", url=PROGRESS_URL, color=0xA8AD73,
+        title="My Performance", url=PROGRESS_URL, color=0xA8AD73,
         description="Select your Discord name at the top of HLL Frontline to see your match history, "
                     "rating trends and verified high scores.\n\n"
                     "**Missing a link or seeing the wrong stats?** Submit the 32-character player ID "
@@ -68,7 +69,7 @@ def panel_embed(members, mapping):
                         value=" ".join(m.mention for m in group), inline=False)
     if len(missing) > 160:
         embed.add_field(name="Full list", value=f"Open the T17 Member Index in <#{INDEX_CHANNEL_ID}>.", inline=False)
-    embed.set_footer(text="HLL Records updates daily at 23:50 UK time • /myrating for a private summary")
+    embed.set_footer(text="HLL Records updates daily at 23:50 UK time • Select My Performance for a private summary")
     return embed
 
 
@@ -98,13 +99,34 @@ class ProgressView(discord.ui.View):
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
-        self.add_item(discord.ui.Button(label="Open My Progress", url=PROGRESS_URL))
+        self.add_item(discord.ui.Button(label="Open website", url=PROGRESS_URL))
 
     async def interaction_check(self, interaction):
         if interaction.channel_id == CHANNEL and trained(interaction.user):
             return True
-        await interaction.response.send_message("T17 linking is available to 7DR Basic Trained members.", ephemeral=True)
+        await interaction.response.send_message("This panel is available to 7DR Basic Trained members.", ephemeral=True)
         return False
+
+    @discord.ui.button(label="My Performance", style=discord.ButtonStyle.success, custom_id="7dr:progress:ratings")
+    async def ratings(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            row = await asyncio.to_thread(hll_ratings.member_rating, interaction.user.id)
+        except Exception:
+            log.exception("Could not read HLL Records member rating")
+            await interaction.followup.send("Saved ratings are temporarily unavailable.", ephemeral=True)
+            return
+        if row is None:
+            await interaction.followup.send("No saved ratings yet. Check My T17 status and wait for the next daily update.", ephemeral=True)
+            return
+        embed = discord.Embed(title=discord.utils.escape_markdown(row["name"]), colour=0xA8AD73,
+                              description=f"HLL Records · {row['day']} · {row['status'].capitalize()} infantry rating")
+        for key, title in (("hscore", "H-Score"), ("clan_rank", "7DR rank"), ("elo", "Infantry Kill ELO"), ("rank", "Global infantry rank"),
+                           ("hscore_gain", "Monthly H-Score"), ("elo_gain", "Monthly ELO"), ("rank_gain", "Places gained")):
+            value = row[key]
+            label = "—" if value is None else format(value, "+,.2f" if key.endswith("_gain") else ",.2f").rstrip("0").rstrip(".")
+            embed.add_field(name=title, value=label)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @discord.ui.button(label="My T17 status", custom_id="7dr:progress:status")
     async def status(self, interaction, button):
@@ -143,7 +165,7 @@ class ReviewView(discord.ui.View):
         await self.cog.review(interaction, False)
 
 
-class MyProgress(commands.Cog):
+class MyPerformance(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.lookup = ClanT17Lookup()
@@ -197,7 +219,7 @@ class MyProgress(commands.Cog):
                 self.state["message_id"] = msg.id
                 atomic_json_dump(STATE, self.state)
             except (discord.HTTPException, OSError):
-                log.exception("Could not update My Progress channel %s", CHANNEL)
+                log.exception("Could not update My Performance channel %s", CHANNEL)
 
     async def submit(self, interaction, pid):
         member = interaction.user
@@ -274,4 +296,4 @@ class MyProgress(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(MyProgress(bot))
+    await bot.add_cog(MyPerformance(bot))

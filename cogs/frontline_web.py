@@ -159,7 +159,8 @@ class FrontlineWeb:
         app.router.add_get("/api/hll-ratings", self.hll_ratings)
         app.router.add_get("/api/hllv-search", self.hllv_search)
         app.router.add_get("/api/session-member", self.session_member)
-        app.router.add_get("/api/my-progress", self.my_progress)
+        app.router.add_get("/api/my-performance", self.my_progress)
+        app.router.add_get("/api/my-progress", self.my_progress)  # Previous dashboard clients.
         app.router.add_post("/api/session-member", self.select_session_member)
         app.router.add_get("/api/member-search", self.member_search)
         app.router.add_get("/api/building-inspector-reports", self.building_inspector_reports)

@@ -2175,36 +2175,6 @@ class WarDiaryCog(commands.Cog):
 		return [app_commands.Choice(name=label, value=label)
 		        for label in month_options(self._get_match_records(), current, today)]
 
-	async def _show_rating(self, interaction: discord.Interaction, user_id: int) -> None:
-		await interaction.response.defer(ephemeral=True, thinking=True)
-		try:
-			row = await asyncio.to_thread(hll_ratings.member_rating, user_id)
-		except Exception:
-			log.exception("Could not read HLL Records member rating")
-			await interaction.followup.send("Saved ratings are temporarily unavailable.", ephemeral=True)
-			return
-		if row is None:
-			await interaction.followup.send("No saved rating for this member yet. Check their Basic Trained T17 link.", ephemeral=True)
-			return
-		embed = discord.Embed(title=discord.utils.escape_markdown(row["name"]), colour=0xA8AD73,
-		                      description=f"HLL Records · {row['day']} · {row['status'].capitalize()} infantry rating")
-		for key, title in (("hscore", "H-Score"), ("elo", "Infantry Kill ELO"), ("rank", "Global infantry rank"),
-		                   ("hscore_gain", "Monthly H-Score"), ("elo_gain", "Monthly ELO"), ("rank_gain", "Places gained")):
-			value = row[key]
-			label = "—" if value is None else format(value, "+,.2f" if key.endswith("_gain") else ",.2f").rstrip("0").rstrip(".")
-			embed.add_field(name=title, value=label)
-		await interaction.followup.send(embed=embed, ephemeral=True)
-
-	@app_commands.command(name="myrating", description="Show your latest saved HLL Records ratings privately.")
-	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
-	async def myrating(self, interaction: discord.Interaction) -> None:
-		await self._show_rating(interaction, interaction.user.id)
-
-	@app_commands.command(name="rating", description="Look up a 7DR member's latest HLL Records ratings.")
-	@app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
-	async def rating(self, interaction: discord.Interaction, player: discord.Member) -> None:
-		await self._show_rating(interaction, player.id)
-
 	@app_commands.command(name="wardiary_leaderboard", description="Show 7DR kills from linked War Diary match stats.")
 	@app_commands.guild_only()
 	async def wardiary_leaderboard(self, interaction: discord.Interaction, page: app_commands.Range[int, 1, 1000] = 1) -> None:

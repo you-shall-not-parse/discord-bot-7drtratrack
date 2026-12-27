@@ -9,10 +9,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/app.css?v=25">
-  <script defer src="/assets/app.js?v=23"></script>
+  <link rel="stylesheet" href="/assets/app.css?v=26">
+  <script defer src="/assets/app.js?v=24"></script>
   <script defer src="/assets/ratings.js?v=1"></script>
-  <script defer src="/assets/progress.js?v=1"></script>
+  <script defer src="/assets/progress.js?v=2"></script>
 </head>
 <body class="hub">
   <div class="grain" aria-hidden="true"></div>
@@ -26,7 +26,7 @@
       <details class="member-picker" id="member-picker">
         <summary id="member-current">I am…</summary>
         <div class="member-picker-panel">
-          <button type="button" id="open-progress">View My Progress &rarr;</button>
+          <button type="button" id="open-performance">View My Performance &rarr;</button>
           <label for="member-query">Find yourself in Discord</label>
           <input id="member-query" type="search" maxlength="80" autocomplete="off" placeholder="Name or Discord user ID">
           <p id="member-search-status" role="status" aria-live="polite">Enter at least two characters.</p>
@@ -41,7 +41,7 @@
     <button id="nav-shade" aria-label="Close navigation" tabindex="-1" hidden></button>
       <nav id="hub-nav" class="hub-tabs" inert aria-label="Dashboard sections">
         <div class="nav-group">Division</div>
-        <button class="tab" data-view="my-progress">My Progress</button>
+        <button class="tab" data-view="my-performance">My Performance</button>
         <button class="tab active" data-view="overview">Overview</button>
         <button class="tab" data-view="personnel">Personnel <span id="personnel-count">—</span></button>
         <button class="tab" data-view="server-status">Server status</button>
@@ -71,8 +71,8 @@
       <img class="hero-emblem" src="/assets/emblem_7dr.png" alt="" aria-hidden="true">
     </section>
 
-    <section id="my-progress" class="dashboard-view" hidden>
-      <div class="profile-title"><div><p class="eyebrow">MY PROGRESS</p><h2 id="profile-name">Select a member</h2></div>
+    <section id="my-performance" class="dashboard-view" hidden>
+      <div class="profile-title"><div><p class="eyebrow">MY PERFORMANCE</p><h2 id="profile-name">Select a member</h2></div>
         <button type="button" id="profile-select">Choose member</button></div>
       <div id="profile-body" aria-live="polite"></div>
     </section>

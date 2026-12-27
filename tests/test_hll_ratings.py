@@ -11,6 +11,7 @@ from PIL import Image, ImageChops
 
 import hll_ratings as ratings
 from cogs.frontline_web import FrontlineWeb
+from cogs.my_progress import ProgressView
 from cogs.wardiary import WarDiaryCog
 from config.common import MAIN_GUILD_ID, PROJECT_ROOT
 from diary_board import RATING_PANELS, rating_rankings, render_ratings_poster
@@ -274,12 +275,27 @@ def test_january_delivery_selects_december_ratings():
     assert len(send.await_args.kwargs["files"]) == 2
 
 
-def test_discord_member_rating_lookup():
-    cog = object.__new__(WarDiaryCog)
+def test_daily_clan_rank_matches_standings_including_ties_and_unrated():
+    save("2026-12-16", player(), player("two"), player("three", overallRating=1200))
+    save("2026-12-17", player(overallRating=1400), player("two", hasSkillRating=False), player("three"))
+    for pid, expected in [("one", [1, 1]), ("two", [1, None]), ("three", [3, 2])]:
+        key = ratings.player_key(pid)
+        assert [r["clan_rank"] for r in ratings.history(key)] == expected
+        assert next(r["clan_rank"] for r in ratings.standings()["rows"] if r["player"] == key) == expected[-1]
+
+
+def test_private_performance_button():
     interaction = SimpleNamespace(user=SimpleNamespace(id=30), response=AsyncMock(), followup=AsyncMock())
     save("2026-12-17", player())
+    async def click():
+        view = ProgressView(None)
+        assert view.ratings.label == "My Performance"
+        await view.ratings.callback(interaction)
+
     with patch("hll_ratings.member_rating", return_value=ratings.standings()["rows"][0]) as lookup:
-        asyncio.run(WarDiaryCog.myrating.callback(cog, interaction))
+        asyncio.run(click())
         lookup.assert_called_once_with(30)
         assert interaction.followup.send.await_args.kwargs["ephemeral"]
-        assert interaction.followup.send.await_args.kwargs["embed"].fields[0].value == "1,350"
+        fields = interaction.followup.send.await_args.kwargs["embed"].fields
+        assert fields[0].value == "1,350"
+        assert fields[1].name == "7DR rank" and fields[1].value == "1"

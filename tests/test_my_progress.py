@@ -38,15 +38,16 @@ def guild(tmp_path, monkeypatch):
 def test_panel_pin_missing_member_and_reuse(guild):
     group, member, bot, channel = guild
     async def run():
-        cog = mp.MyProgress(bot)
+        cog = mp.MyPerformance(bot)
         assert cog.view.is_persistent() and cog.review_view.is_persistent()
         await cog.publish()
         embed = channel.send.await_args.kwargs["embed"]
+        assert embed.title == "My Performance" and embed.url.endswith("?view=my-performance")
         text = str(embed.to_dict())
         assert "test-user-pin" in text and "private-admin" not in text and "<@12>" in text
         assert not channel.send.await_args.kwargs["allowed_mentions"].users
         cog.lookup.set_manual_override(group.id, member.id, "a"*32, updated_by=4)
-        await mp.MyProgress(bot).publish()
+        await mp.MyPerformance(bot).publish()
         channel.send.assert_awaited_once()
         edit = channel.get_partial_message.return_value.edit
         assert "<@12>" not in str(edit.await_args.kwargs["embed"].to_dict())
@@ -58,7 +59,7 @@ def test_panel_pin_missing_member_and_reuse(guild):
 def test_review_is_authorised_persistent_and_single_use(guild, result):
     group, member, bot, channel = guild
     async def run():
-        cog = mp.MyProgress(bot)
+        cog = mp.MyPerformance(bot)
         interaction = NS(user=member, channel_id=mp.CHANNEL)
         pid = "b"*32
         assert "Sent" in await cog.submit(interaction, pid)
@@ -66,7 +67,7 @@ def test_review_is_authorised_persistent_and_single_use(guild, result):
         assert not mp.current_id(cog.lookup.load_mapping(), member.id)
         before = cog.lookup.load_mapping()
         channel.send.assert_awaited_once()
-        cog = mp.MyProgress(bot)
+        cog = mp.MyPerformance(bot)
         actor = MagicMock(spec=discord.Member, id=12 if result=="self" else 50, roles=[])
         click = NS(user=actor, guild_id=group.id, guild=group, channel_id=mp.SYNC_NOTIFICATION_CHANNEL_ID,
                    message=NS(id=501, edit=AsyncMock()), response=AsyncMock(), followup=AsyncMock())
@@ -99,7 +100,7 @@ def test_review_is_authorised_persistent_and_single_use(guild, result):
 def test_submit_profile_url_and_invalid_input(guild):
     _, member, bot, _ = guild
     async def run():
-        cog = mp.MyProgress(bot)
+        cog = mp.MyPerformance(bot)
         cog.submit = AsyncMock(return_value="Submitted")
         interaction = NS(user=member, channel_id=mp.CHANNEL, response=AsyncMock(), followup=AsyncMock())
         modal = mp.LinkModal(cog)

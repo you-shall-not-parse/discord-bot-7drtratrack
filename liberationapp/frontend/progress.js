@@ -5,7 +5,7 @@
   }) : "Undated";
   const scores = { combat: "Combat", offense: "Offensive", defense: "Defensive", support: "Support" };
   const metrics = {kills: "Kills", kpm: "Kills per minute", deaths: "Deaths", ...scores};
-  const ratings = { hscore: "H-Score", elo: "Infantry ELO", rank: "Global infantry rank" };
+  const ratings = { hscore: "H-Score", clan_rank: "7DR rank", elo: "Infantry ELO", rank: "Global infantry rank" };
   const body = $("#profile-body");
   const card = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   const title = text => `<div class="progress-heading"><h3>${text}</h3></div>`;
@@ -27,13 +27,14 @@
       const low = Math.min(...values), high = Math.max(...values);
       const spread = high - low;
       const x = i => points.length === 1 ? 300 : 12 + 576 * i / (points.length - 1);
-      const y = v => spread ? 15 + 122 * (field === "rank" ? v - low : high - v) / spread : 76;
+      const isRank = field === "rank" || field === "clan_rank";
+      const y = v => spread ? 15 + 122 * (isRank ? v - low : high - v) / spread : 76;
       const last = points.length - 1;
       const change = values[last] - values[0];
       const line = values.map((v, i) => `${x(i)},${y(v)}`).join(" ");
-      const delta = field === "rank" ? -change : change;
+      const delta = isRank ? -change : change;
       plot.innerHTML = `<div class="plot-summary"><b>${number(values[last])}</b>
-        <span>${last ? (delta > 0 ? "+" : "") + number(delta) + (field === "rank" ? " places" : "") + " since " + date(points[0].day) : "First reading"}</span></div>
+        <span>${last ? (delta > 0 ? "+" : "") + number(delta) + (isRank ? (Math.abs(delta) === 1 ? " place" : " places") : "") + " since " + date(points[0].day) : "First reading"}</span></div>
         <svg viewBox="0 0 600 152" preserveAspectRatio="none" role="img" aria-label="${options[field]} from ${number(values[0])} to ${number(values[last])}">
           <path d="M12 15H588 M12 76H588 M12 137H588" stroke="#424638" stroke-dasharray="4 6"/>
           <polygon points="12,150 ${line} 588,150" fill="currentColor" opacity=".08"/>
@@ -129,17 +130,17 @@
     if (latest) chart("rating-plot", data.ratings, ratings);
   }
 
-  window.showProgressView = async view => {
+  window.showPerformanceView = async view => {
     const token = ++sequence;
-    if (view !== "my-progress") return;
-    $("#profile-name").textContent = "My Progress";
+    if (view !== "my-performance") return;
+    $("#profile-name").textContent = "My Performance";
     body.innerHTML = emptyState("Loading player record…");
     try {
-      const data = await apiJson("/api/my-progress", {signal: AbortSignal.timeout(15000)});
+      const data = await apiJson("/api/my-performance", {signal: AbortSignal.timeout(15000)});
       if (token === sequence) render(data);
     } catch (error) {
       if (token === sequence) body.innerHTML = emptyState(error.message);
     }
   };
-  window.showProgressView(state.view);
+  window.showPerformanceView(state.view);
 })();

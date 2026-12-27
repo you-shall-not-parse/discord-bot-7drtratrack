@@ -1,6 +1,10 @@
-const VIEWS = new Set(["my-progress", "overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "global-ratings", "player-progression", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
+const VIEWS = new Set(["my-performance", "overview", "personnel", "server-status", "upcoming", "war-diary", "highlights", "statistics", "all-time-leaderboard", "leaderboard-2027", "global-ratings", "player-progression", "directory", "building-inspectors", "scorecards", "knowledge-base"]);
+function resolveView(view) {
+  if (view === "my-progress") return "my-performance";
+  return VIEWS.has(view) ? view : "overview";
+}
 const requestedView = location.hash.slice(1) || new URLSearchParams(location.search).get("view");
-const state = { data: null, view: VIEWS.has(requestedView) ? requestedView : "overview", eventLayout: "list" };
+const state = { data: null, view: resolveView(requestedView), eventLayout: "list" };
 const warBoards = [
   { prefix: "war-kills", field: "kills_leaderboard", sort: { key: "kills", direction: "desc" } },
   { prefix: "war-2027", field: "leaderboard_2027", sort: { key: "kills", direction: "desc" } }
@@ -547,9 +551,9 @@ document.addEventListener("keydown", event => {
   if ($("#member-picker").open) $("#member-picker").open = false;
   else if (!$("#hub-nav").inert) setNav(false, true);
 });
-$("#open-progress").onclick = () => {
+$("#open-performance").onclick = () => {
   $("#member-picker").open = false;
-  showView("my-progress");
+  showView("my-performance");
 };
 $("#profile-select").onclick = () => {
   $("#member-picker").open = true;
@@ -557,7 +561,7 @@ $("#profile-select").onclick = () => {
 };
 
 function showView(view, updateHash = true) {
-  state.view = VIEWS.has(view) ? view : "overview";
+  state.view = resolveView(view);
   document.querySelectorAll(".dashboard-view").forEach(section => { section.hidden = section.id !== state.view; });
   document.querySelectorAll(".tab").forEach(tab => tab.classList.toggle("active", tab.dataset.view === state.view));
   if (updateHash) history.replaceState(null, "", `#${state.view}`);
@@ -568,7 +572,7 @@ function showView(view, updateHash = true) {
   });
   if (updateHash) window.scrollTo(0, 0);
   window.showRatingsView?.(state.view);
-  if (updateHash) window.showProgressView?.(state.view);
+  if (updateHash) window.showPerformanceView?.(state.view);
 }
 
 window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
@@ -749,7 +753,7 @@ $("#member-results").addEventListener("click", async event => {
       body: JSON.stringify({ member_id: button.dataset.memberId })
     });
     showSelectedMember(payload.member);
-    if (state.view !== "server-status") showView("my-progress");
+    if (state.view !== "server-status") showView("my-performance");
     $("#member-picker").open = false;
     $("#member-search-status").textContent = "Selection saved for this login.";
     if (gameRequestOptions) gameRequestOptions.member_resolved = true;
