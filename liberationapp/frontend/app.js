@@ -104,6 +104,7 @@ async function loadDashboard() {
     if (!response.ok) throw new Error(response.status === 503 ? "The bot is still connecting to Discord." : `Service returned ${response.status}.`);
     state.data = await response.json();
     render();
+    $("#sync-status").dataset.state = "online";
     $("#sync-status").textContent = "Live from Discord";
     $("#last-updated").textContent = `LAST SYNC ${new Date(state.data.generated_at).toLocaleString("en-GB")}`;
   } catch (error) {
@@ -112,6 +113,7 @@ async function loadDashboard() {
     $("#error-message").textContent = error.name === "TimeoutError"
       ? "The live report took too long to respond. Please try again."
       : error.message;
+    $("#sync-status").dataset.state = initialLoad ? "offline" : "stale";
     $("#sync-status").textContent = initialLoad ? "Connection interrupted" : "Showing last field report";
   }
 }

@@ -38,12 +38,12 @@ def test_frontend_assets_exist_and_are_wired() -> None:
 
     admin = (FRONTEND_DIR / "admin.html").read_text(encoding="utf-8")
 
-    assert '<link rel="stylesheet" href="/assets/app.css?v=27">' in index
-    assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in login
-    assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in report
-    assert '<link rel="stylesheet" href="/assets/app.css?v=21">' in admin
-    assert '<script defer src="/assets/app.js?v=25"></script>' in index
-    assert '<script defer src="/assets/ratings.js?v=2"></script>' in index
+    assert '<link rel="stylesheet" href="/assets/app.css?v=28">' in index
+    assert '<link rel="stylesheet" href="/assets/app.css?v=28">' in login
+    assert '<link rel="stylesheet" href="/assets/app.css?v=28">' in report
+    assert '<link rel="stylesheet" href="/assets/app.css?v=28">' in admin
+    assert '<script defer src="/assets/app.js?v=26"></script>' in index
+    assert '<script defer src="/assets/ratings.js?v=3"></script>' in index
     assert 'data-view="global-ratings"' in index and 'data-view="player-progression"' in index
     assert '/api/hll-ratings' in (FRONTEND_DIR / "ratings.js").read_text(encoding="utf-8")
     assert 'id="hub-nav"' in index and 'aria-controls="hub-nav"' in index
@@ -51,7 +51,7 @@ def test_frontend_assets_exist_and_are_wired() -> None:
     assert 'src="/assets/emblem_7dr.png"' in index
     assert "7th Armoured Division" in index
     assert "<dialog" not in index
-    assert "--olive:" in css
+    assert "--aqua:" in css
     assert "[hidden] { display: none !important; }" in css
     assert 'fetch("/api/dashboard"' in javascript
     assert 'fetch(`/api/hllv-search?q=' in javascript
@@ -117,9 +117,9 @@ def test_frontend_assets_exist_and_are_wired() -> None:
     assert ".summary-strip { grid-template-columns: repeat(3, 1fr);" in css
     assert ".match-result-card" in css
     assert '["kofi", "Support us on Ko-fi"' in javascript
-    assert 'url("/assets/website_backg.webp?v=1")' in css
-    assert "background-position: 72% center" in css
-    assert "background-size: auto 100%" in css
+    assert 'url("/assets/website_backg.webp?v=2")' in css
+    assert "background-position: right top" in css
+    assert "background-size: cover" in css
     assert "background-attachment: fixed" not in css
     assert "position: absolute; bottom: auto; height: 100svh" in css
     assert "Matches, server activity, clan records and personnel readiness" not in index

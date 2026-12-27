@@ -84,7 +84,7 @@
     const path = points.map(p => `${x(p)},${y(p)}`).join(" ");
     $("#rating-plot").innerHTML = `<div class="plot-readout"><span>Daily readings</span><output id="rating-value" for="rating-cursor"></output></div>
       <svg viewBox="0 0 900 240" aria-hidden="true">${ticks}
-        <polyline points="${path}" fill="none" stroke="var(--olive)" stroke-width="3" stroke-linejoin="round"/>
+        <polyline points="${path}" fill="none" stroke="var(--aqua)" stroke-width="3" stroke-linejoin="round"/>
         <line id="rating-guide" y1="17" y2="205"/><circle id="rating-point" r="6" fill="var(--orange)"/>
         <text x="76" y="229">${dateText(points[0].day)}</text><text x="870" y="229" text-anchor="end">${dateText(points.at(-1).day)}</text></svg>
       <input type="range" id="rating-cursor" min="0" max="${points.length - 1}" value="${points.length - 1}" aria-label="Inspect a daily rating">`;
