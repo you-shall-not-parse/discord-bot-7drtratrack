@@ -115,7 +115,7 @@ def test_calendar_month_boundaries_names_and_positive_gains():
     leaders = rating_rankings(board["rows"])
     assert leaders["rank"][0] == ("Pte one", "#91")
     assert leaders["rank_gain"] == [("Pte one", "+111")]
-    assert leaders["hscore_gain"] == [("Pte one", "+130")]
+    assert "hscore_gain" not in leaders
     assert ratings.standings(date(2026, 10, 1))["rows"] == []
     assert ratings.standings()["rows"][0]["hscore_gain"] == 7520
     assert len(ratings.history(first["player"])) == 5
@@ -146,7 +146,7 @@ def test_uk_day_replacement_and_atomic_rollback():
     assert ratings.standings()["rows"][0]["hscore"] == 1600
 
 
-def test_poster_uses_seven_sections_and_caps_each_at_five():
+def test_poster_uses_six_sections_and_caps_each_at_five():
     save("2026-12-05", *(player(str(i)) for i in range(7)))
     save("2026-12-23", *(player(str(i), overallRating=1500+i, infantryKillEloRank=99-i,
                                infantryKillElo=1222+i) for i in range(7)))
@@ -154,10 +154,10 @@ def test_poster_uses_seven_sections_and_caps_each_at_five():
     assert all(len(panel) == 5 for panel in rating_rankings(board["rows"]).values())
     poster = render_ratings_poster(date(2026, 12, 1), board)
     with Image.open(io.BytesIO(poster)) as rendered, Image.open(
-        PROJECT_ROOT / "data" / "Page 2 Awards and Climbing Ranks.png"
+        PROJECT_ROOT / "data" / "Page 2 Global Rankings.png"
     ) as source:
         diff = ImageChops.difference(rendered, source.convert("RGB"))
-        assert diff.crop((360, 144, 615, 187)).getbbox()
+        assert diff.crop((410, 185, 690, 219)).getbbox()
         assert not diff.crop((0, 245, 1024, 360)).getbbox()
         for start, end, centre, lines in RATING_PANELS.values():
             for y in lines:

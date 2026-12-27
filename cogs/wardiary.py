@@ -22,7 +22,7 @@ from state_io import atomic_json_dump
 from config.common import CLAN_NAMES_PATH, MAIN_GUILD_ID, SCOREBOARD_FONT_PATH
 from config.hll_API_config import bifrost_stats_host, retired_stats_host
 from data_paths import data_path
-from diary_board import caption, month_label, month_options, parse_month, render_poster, render_ratings_poster, render_specialist_poster
+from diary_board import VEHICLE_ROLES, caption, month_label, month_options, parse_month, render_poster, render_ratings_poster, render_specialist_poster
 import hll_ratings
 
 
@@ -2072,6 +2072,22 @@ class WarDiaryCog(commands.Cog):
 			message = "Discord could not complete this correction. Check the bot's thread and message permissions."
 		await interaction.followup.send(message, ephemeral=True)
 
+	async def _vehicle_players(self):
+		from clan_t17_lookup import ClanT17Lookup
+		from cogs.my_progress import current_id
+
+		guild = self.bot.get_guild(MAIN_GUILD_ID)
+		if not guild or guild.unavailable:
+			return {}
+		if not guild.chunked:
+			await guild.chunk(cache=True)
+		mapping = await asyncio.to_thread(ClanT17Lookup().load_mapping)
+		return {
+			key: {pid for member in role.members if (pid := current_id(mapping, member.id))}
+			for key, role_id in VEHICLE_ROLES.items()
+			if (role := guild.get_role(role_id)) is not None
+		}
+
 	async def _send_diaryboard(
 		self, period: date, board: dict, send: Callable[..., Awaitable[discord.Message]], *,
 		page2: bool = True, page3: bool = True
@@ -2100,9 +2116,17 @@ class WarDiaryCog(commands.Cog):
 				content += "\nThe HLL Records page is temporarily unavailable."
 		if page3:
 			try:
-				third = await asyncio.to_thread(render_specialist_poster, period, board)
+				try:
+					units = await self._vehicle_players()
+				except Exception:
+					log.exception("Could not load vehicle award roles")
+					units = {}
+				third = await asyncio.to_thread(render_specialist_poster, period, board, units)
 				pages.append((3, third, "7DR Specialist Awards"))
 				content += "\nPage 3 · Specialist Awards. * Partial total. A dash means no qualifying result."
+				content += " Vehicle awards use current 22nd and 1/5th Discord roles."
+				if not all(units.get(key) for key in VEHICLE_ROLES):
+					content += " At least one unit has no available linked members."
 			except Exception:
 				log.exception("Could not prepare the specialist page for %s", period)
 				content += "\nThe Specialist Awards page is temporarily unavailable."

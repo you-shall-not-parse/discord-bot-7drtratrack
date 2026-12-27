@@ -63,17 +63,41 @@ def test_top_five_per_category_and_full_precision_kpm():
     assert leaders["matches"][0] == ("[7DR] A", "3")
 
 
+def test_vehicle_roles_use_linked_ids_and_prefer_manual_overrides():
+    roles = {
+        1099031811692183564: SimpleNamespace(members=[SimpleNamespace(id=1)]),
+        1259814883248177196: SimpleNamespace(members=[SimpleNamespace(id=2), SimpleNamespace(id=3)]),
+    }
+    guild = SimpleNamespace(unavailable=False, chunked=True, get_role=roles.get)
+    cog = object.__new__(WarDiaryCog)
+    cog.bot = SimpleNamespace(get_guild=lambda _: guild)
+    mapping = {
+        "manual_overrides": {f"{MAIN_GUILD_ID}:1": {"t17_id": "ARMOUR"}},
+        "resolved_members": {
+            f"{MAIN_GUILD_ID}:Basic Trained:1": {"t17_id": "old"},
+            f"{MAIN_GUILD_ID}:Basic Trained:2": {"t17_id": "infantry"},
+        },
+    }
+    with patch("clan_t17_lookup.ClanT17Lookup.load_mapping", return_value=mapping):
+        assert asyncio.run(cog._vehicle_players()) == {
+            "vehicles_22nd": {"armour"}, "vehicles_1_5th": {"infantry"}
+        }
+
+
 def test_specialist_awards_positive_top_five_and_template():
     rows = [dict(name=name, player_id=name, matches=3,
-                 score_matches={k: 2 if name == "A" else 3 for k in SPECIALIST_PANELS},
-                 **{k: value for k in SPECIALIST_PANELS})
+                 score_matches={k: 2 if name == "A" else 3 for k in ("vehicles_destroyed", "grenade_kills", "satchel_kills")},
+                 **{k: value for k in ("vehicles_destroyed", "grenade_kills", "satchel_kills")})
             for name, value in zip("BACDEFGH", [8, 8, 6, 5, 4, 3, 0, None])]
-    leaders = rankings(rows, specialist=True)
+    units = {"vehicles_22nd": {"a", "c"}, "vehicles_1_5th": {"b", "d", "c"}}
+    leaders = rankings(rows, specialist=True, unit_players=units)
+    assert leaders.pop("vehicles_22nd") == [("A", "8*"), ("C", "6")]
+    assert leaders.pop("vehicles_1_5th") == [("B", "8"), ("C", "6"), ("D", "5")]
     assert all(v == [("A", "8*"), ("B", "8"), ("C", "6"), ("D", "5"), ("E", "4")] for v in leaders.values())
     assert not any(rankings(rows[-2:], specialist=True).values())
-    png = render_specialist_poster(date(2026, 12, 1), {"rows": rows})
+    png = render_specialist_poster(date(2026, 12, 1), {"rows": rows}, units)
     with Image.open(io.BytesIO(png)) as rendered, Image.open(
-        PROJECT_ROOT / "data" / "Desert Rat Specialist Awards.png"
+        PROJECT_ROOT / "data" / "Page 3 Specialist awards leaderboard poster.png"
     ) as original:
         diff = ImageChops.difference(original.convert("RGB"), rendered)
         assert diff.crop((430, 160, 650, 198)).getbbox()
@@ -142,7 +166,7 @@ def publisher():
     post = SimpleNamespace(id=987, jump_url="https://discord.com/channels/1/2/987", edit=AsyncMock())
     channel.send = AsyncMock(return_value=post)
     channel.fetch_message = AsyncMock(return_value=post)
-    cog.bot = SimpleNamespace(get_channel=MagicMock(return_value=channel))
+    cog.bot = SimpleNamespace(get_guild=lambda _: None, get_channel=MagicMock(return_value=channel))
     return cog, channel, post
 
 

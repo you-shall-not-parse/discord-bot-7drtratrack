@@ -24,21 +24,20 @@ PANELS = {
     "best_kills":       (104, 406, 478, (1005, 1028, 1052, 1076, 1100)),
     "kills_per_minute": (654, 959, 1028, (1005, 1028, 1052, 1076, 1100)),
 }
+VEHICLE_ROLES = {"vehicles_22nd": 1099031811692183564, "vehicles_1_5th": 1259814883248177196}
 SPECIALIST_PANELS = {
-    "vehicles_destroyed": (100, 351, 428, (653, 677, 701, 725, 749)),
-    "satchel_kills":      (603, 856, 932, (653, 677, 701, 725, 749)),
-    "grenade_kills":      (100, 351, 428, (911, 935, 959, 982, 1007)),
-    "offense":            (603, 856, 932, (911, 935, 959, 982, 1007)),
-    "defense":            (110, 718, 862, (1177, 1203, 1229, 1256, 1282)),
+    "vehicles_22nd": (108, 388, 471, (705, 732, 758, 784, 811)),
+    "satchel_kills": (665, 943, 1026, (705, 732, 758, 784, 811)),
+    "grenade_kills": (108, 388, 471, (991, 1017, 1044, 1071, 1099)),
+    "vehicles_1_5th": (665, 943, 1026, (992, 1018, 1045, 1072, 1100)),
 }
 RATING_PANELS = {
-    "hscore":      (95, 352, 428, (481, 504, 528, 552, 575)),
-    "elo":         (595, 852, 928, (481, 504, 528, 552, 575)),
-    "rank":        (95, 352, 428, (721, 744, 768, 792, 816)),
-    "hscore_gain": (595, 852, 928, (721, 744, 768, 792, 816)),
-    "elo_gain":    (95, 352, 428, (957, 981, 1005, 1029, 1054)),
-    "impact":      (595, 852, 928, (957, 981, 1005, 1029, 1054)),
-    "rank_gain":   (110, 645, 823, (1175, 1201, 1228, 1256, 1284)),
+    "hscore":    (104, 383, 465, (559, 580, 601, 622, 643)),
+    "elo":       (650, 932, 1016, (559, 580, 601, 622, 643)),
+    "rank":      (104, 383, 465, (789, 810, 831, 852, 873)),
+    "rank_gain": (650, 892, 996, (789, 810, 831, 852, 873)),
+    "elo_gain":  (104, 383, 465, (1016, 1037, 1059, 1080, 1102)),
+    "impact":    (650, 932, 1016, (1016, 1037, 1059, 1080, 1102)),
 }
 
 
@@ -65,23 +64,28 @@ def month_options(records, query: str, today: date) -> list[str]:
             if all(term in month_label(period).casefold() for term in terms)][:25]
 
 
-def rankings(rows: list[dict], *, specialist=False) -> dict[str, list[tuple[str, str]]]:
+def rankings(rows: list[dict], *, specialist=False, unit_players=None) -> dict[str, list[tuple[str, str]]]:
     """Rank by unrounded values. Break a tie by service name, then player ID."""
     panels = {}
     for key in (SPECIALIST_PANELS if specialist else (*PANELS, "matches")):
         entries = []
+        vehicle = key in VEHICLE_ROLES
+        stat = "vehicles_destroyed" if vehicle else key
+        eligible = (unit_players or {}).get(key, ())
         for row in rows:
+            if vehicle and row["player_id"].strip().lower() not in eligible:
+                continue
             if key == "kills_per_minute":
                 if row["matches"] < 3 or not row["seconds"]:
                     continue
                 value = row["kills"] * 60 / row["seconds"]
                 label = f"{value:.2f}"
             else:
-                value = row.get(key)
+                value = row.get(stat)
                 if value is None or (specialist and value <= 0):
                     continue
                 label = f"{value:,}"
-                if (specialist or key in ("combat", "support")) and row["score_matches"].get(key, 0) < row["matches"]:
+                if (specialist or key in ("combat", "support")) and row["score_matches"].get(stat, 0) < row["matches"]:
                     label += "*"
             entries.append((-value, row["name"].casefold(), row["player_id"], row["name"], label))
         panels[key] = [(name, label) for _, _, _, name, label in sorted(entries)[:5]]
@@ -123,15 +127,15 @@ def render_ratings_poster(period: date, board: dict) -> bytes:
     return _render_page(period, rating_rankings(board["rows"]), 2)
 
 
-def render_specialist_poster(period: date, board: dict) -> bytes:
-    return _render_page(period, rankings(board["rows"], specialist=True), 3)
+def render_specialist_poster(period: date, board: dict, unit_players) -> bytes:
+    return _render_page(period, rankings(board["rows"], specialist=True, unit_players=unit_players), 3)
 
 
 def _render_page(period, entries, page):
     filename, expected, panels = {
         1: ("Vintage Rat Radio Poster1.png", (1122, 1402), PANELS),
-        2: ("Page 2 Awards and Climbing Ranks.png", (1024, 1536), RATING_PANELS),
-        3: ("Desert Rat Specialist Awards.png", (1024, 1536), SPECIALIST_PANELS),
+        2: ("Page 2 Global Rankings.png", (1122, 1402), RATING_PANELS),
+        3: ("Page 3 Specialist awards leaderboard poster.png", (1122, 1402), SPECIALIST_PANELS),
     }[page]
     with Image.open(_asset(filename)) as template:
         poster = template.convert("RGB")
@@ -150,7 +154,7 @@ def _render_page(period, entries, page):
         mask = Image.new("L", (max(1, right - left), max(1, bottom - top)))
         ImageDraw.Draw(mask).text((-left, -top), text, fill=255, font=font)
         factor = min(1 / scale, height / mask.height, width / mask.width)
-        mask = mask.resize((max(1, round(mask.width * factor)), max(1, round(mask.height * factor))),
+        mask = mask.resize((max(1, round(mask.width * factor)), max(1, round(mask.height * factor) if page == 1 else min(height, round(mask.height / scale)))),
                            Image.Resampling.LANCZOS)
         if angle:
             mask = mask.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
@@ -158,9 +162,9 @@ def _render_page(period, entries, page):
         poster.paste("#811911" if title else "#21170f", pos, mask)
 
     if page == 3:
-        print_text(month_label(period).upper(), 542, 179, 216, 27, centre=True, title=True, angle=2.3)
+        print_text(month_label(period).upper(), 601, 196, 241, 31, centre=True, title=True, angle=1.7)
     elif page == 2:
-        print_text(month_label(period).upper(), 489, 166, 270, 25, centre=True, title=True, angle=2.7)
+        print_text(month_label(period).upper(), 550, 201, 290, 31, centre=True, title=True, angle=2.1)
     else:
         print_text(month_label(period).upper(), 548, 200, 278, 31, centre=True, title=True, angle=3.1)
         # The supplied artwork labels only competitive games. Both match types count.
