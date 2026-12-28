@@ -19,6 +19,7 @@ from cogs.reaction_roles import ZERO_ROLE_ID
 from data_paths import data_path
 
 CHANNEL = 1587148390238789766
+ADMIN_ROLE_ID = 1213495462632361994
 BOARD_IMAGE = Path(__file__).resolve().parents[1] / "data" / "Zero Regiment Desert Service Awards.png"
 LONDON = ZoneInfo("Europe/London")
 LOG = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ def extra_grants(channel):
         if overwrite.view_channel is not True or target.id in (ZERO_ROLE_ID, guild.me.id):
             continue
         if isinstance(target, discord.Role) and (
-            target.permissions.administrator or target == guild.self_role
+            target.id == ADMIN_ROLE_ID or target.permissions.administrator or target == guild.self_role
         ):
             continue
         if isinstance(target, discord.Member) and target.guild_permissions.administrator:

@@ -85,6 +85,18 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.sync_roles(self.i.user)
         self.assertEqual(self.i.user.remove_roles.await_args.args[0].id, first)
 
+    async def test_admin_role_can_view_without_exempting_other_roles(self):
+        admin = MagicMock(spec=discord.Role, id=1213495462632361994)
+        other = MagicMock(spec=discord.Role, id=1234)
+        admin.permissions = other.permissions = discord.Permissions.none()
+        self.channel.overwrites = {admin: discord.PermissionOverwrite(view_channel=True)}
+        self.assertTrue(z.private(self.channel))
+        self.i.user.get_role.return_value = None
+        self.assertFalse(await z.allowed(self.i))
+        self.channel.overwrites[other] = discord.PermissionOverwrite(view_channel=True)
+        self.assertFalse(z.private(self.channel))
+        self.assertEqual(set(z.extra_grants(self.channel)), {other})
+
     async def test_bot_role_overwrite_allows_only_this_bot(self):
         self.guild.me = MagicMock(spec=discord.Member, id=100)
         role = MagicMock(spec=discord.Role, id=101)
