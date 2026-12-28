@@ -98,16 +98,63 @@ class Records:
                 if mode == "all" or (mode == "selected" and selected)}
 
 
-def private(channel):
+def group_channel(channel):
     return (isinstance(channel, discord.TextChannel) and channel.id == CHANNEL
-            and channel.guild.id == MAIN_GUILD_ID
+            and channel.guild.id == MAIN_GUILD_ID)
+
+
+def extra_grants(channel):
+    guild = channel.guild
+    grants = {}
+    for target, overwrite in channel.overwrites.items():
+        if overwrite.view_channel is not True or target.id in (ZERO_ROLE_ID, guild.me.id):
+            continue
+        if isinstance(target, discord.Role) and (
+            target.permissions.administrator or target == guild.self_role
+        ):
+            continue
+        if isinstance(target, discord.Member) and target.guild_permissions.administrator:
+            continue
+        grants[target] = overwrite
+    return grants
+
+
+def private(channel):
+    return (group_channel(channel)
             and channel.overwrites_for(channel.guild.default_role).view_channel is False
-            and all(target.id in (ZERO_ROLE_ID, channel.guild.me.id)
-                    or overwrite.view_channel is not True
-                    or (isinstance(target, discord.Role) and (
-                        target.permissions.administrator or target == channel.guild.self_role))
-                    or (isinstance(target, discord.Member) and target.guild_permissions.administrator)
-                    for target, overwrite in channel.overwrites.items()))
+            and not extra_grants(channel))
+
+
+class RepairAccess(discord.ui.View):
+    def __init__(self, grants):
+        super().__init__(timeout=120)
+        self.ids = {target.id for target in grants}
+
+    @discord.ui.button(label="Clear listed View Channel grants", style=discord.ButtonStyle.danger)
+    async def confirm(self, i, button):
+        if not group_channel(i.channel) or not i.user.guild_permissions.administrator:
+            return await i.response.send_message("Administrator access required.", ephemeral=True)
+        await i.response.defer()
+        try:
+            channel = await i.guild.fetch_channel(CHANNEL)
+            grants = extra_grants(channel)
+            if {target.id for target in grants} != self.ids:
+                return await i.edit_original_response(
+                    content="Permissions changed. Run /thezeroboard again to review them.", view=None)
+            for target, overwrite in grants.items():
+                if not isinstance(target, (discord.Role, discord.Member)):
+                    continue
+                overwrite.view_channel = None
+                await channel.set_permissions(
+                    target, overwrite=None if overwrite.is_empty() else overwrite,
+                    reason=f"Private channel access confirmed by administrator {i.user.id}")
+            verified = await i.guild.fetch_channel(CHANNEL)
+        except discord.HTTPException:
+            message = "Couldn't verify all changes. Check Manage Roles and run /thezeroboard again."
+        else:
+            message = ("Privacy check passed. Members can now use /thezeroboard."
+                       if private(verified) else "Check remaining View Channel grants in channel settings.")
+        await i.edit_original_response(content=message, view=None)
 
 
 async def allowed(i):
@@ -268,6 +315,7 @@ class ZeroRegiment(commands.Cog):
         self.records = Records(data_path("zero_regiment.db"))
         self.lock = asyncio.Lock()
         self.board = Board(self)
+        self.last_blockers = None
 
     async def cog_load(self):
         self.bot.add_view(self.board)
@@ -355,6 +403,21 @@ class ZeroRegiment(commands.Cog):
     @app_commands.command(name="thezeroboard", description="Post the current Zero Regiment leaderboard")
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
     async def thezeroboard(self, interaction: discord.Interaction):
+        channel = interaction.channel
+        if (group_channel(channel) and interaction.user.guild_permissions.administrator
+                and channel.overwrites_for(channel.guild.default_role).view_channel is False):
+            grants = extra_grants(channel)
+            if grants:
+                targets = [getattr(t, "mention", str(t.id)) for t in grants]
+                listing = ", ".join(targets)
+                can_repair = len(listing) <= 1500 and all(
+                    isinstance(t, (discord.Role, discord.Member)) for t in grants)
+                return await interaction.response.send_message(
+                    "Posting paused. Extra View Channel grants apply to " + listing[:1500] +
+                    (". Clearing these grants may remove access. Other permissions stay unchanged."
+                     if can_repair else ". Review all grants in channel settings."),
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                    view=RepairAccess(grants) if can_repair else None)
         if await allowed(interaction):
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
@@ -388,13 +451,18 @@ class ZeroRegiment(commands.Cog):
                 everyone.view_channel = False
                 await channel.set_permissions(guild.default_role, overwrite=everyone)
                 channel = await guild.fetch_channel(CHANNEL)
-            if not private(channel):
-                LOG.warning("Zero Regiment posting paused due to additional channel access")
-                return
             access = channel.overwrites_for(role)
             if not (access.view_channel and access.send_messages and access.read_message_history):
                 access.view_channel = access.send_messages = access.read_message_history = True
                 await channel.set_permissions(role, overwrite=access)
+            if not private(channel):
+                blockers = sorted(target.id for target in extra_grants(channel))
+                if blockers != self.last_blockers:
+                    LOG.warning("Zero Regiment posting paused. Extra View Channel target IDs: %s. "
+                                "An administrator can review /thezeroboard in channel %s.", blockers, CHANNEL)
+                    self.last_blockers = blockers
+                return
+            self.last_blockers = None
             now = datetime.now(LONDON)
             monday = now.date().isoformat()
             if now.weekday() == 0 and now.hour >= 9 and not db.execute(

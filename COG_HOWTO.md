@@ -20,6 +20,8 @@ Use `/thezeroboard` inside the private chat for a fresh board. The bot also post
 
 Staff should place the bot above the access and award roles and grant Manage Roles, View Channel, Send Messages, Embed Links and Attach Files. The bot sets the private channel's @everyone view denial and the group's chat permissions. Extra explicit viewing grants outside the group, bot and administrators pause posting. Discord administrators retain access. Keep `zero_regiment.db` in the persistent bot data directory private.
 
+If posting pauses, a server administrator can run `/thezeroboard` inside the private channel to see the extra View Channel grants privately. Review the list before confirming removal. This clears only those viewing grants and may remove access for the listed roles or members. For unresolved entries, review the channel permissions manually. Once the check passes, a group member can run the command again to post.
+
 ## `hllv_names.py`
 
 Overview: Maintains a public directory that maps Discord members to their HLLV in-game names.

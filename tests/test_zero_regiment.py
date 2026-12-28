@@ -97,6 +97,42 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         self.guild.self_role = MagicMock(spec=discord.Role, id=102)
         self.assertFalse(z.private(self.channel))
 
+    async def test_admin_review_and_repair(self):
+        role = MagicMock(spec=discord.Role, id=1234, mention="<@&1234>")
+        role.permissions = discord.Permissions.none()
+        grant = discord.PermissionOverwrite(view_channel=True, send_messages=False)
+        self.channel.overwrites = {role: grant}
+        with self.assertLogs(z.LOG, level="WARNING") as logs:
+            await self.cog.weekly()
+            await self.cog.weekly()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("1234", logs.output[0])
+        self.i.user.guild_permissions.administrator = True
+        await z.ZeroRegiment.thezeroboard.callback(self.cog, self.i)
+        prompt = self.i.response.send_message.await_args
+        self.assertTrue(prompt.kwargs["ephemeral"])
+        self.assertIn(role.mention, prompt.args[0])
+        self.channel.set_permissions.assert_not_awaited()
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        self.i.edit_original_response = AsyncMock()
+        await prompt.kwargs["view"].children[0].callback(self.i)
+        changes = self.channel.set_permissions.await_args.kwargs["overwrite"]
+        self.assertIsNone(changes.view_channel)
+        self.assertFalse(changes.send_messages)
+        self.channel.send.assert_not_awaited()
+        self.assertTrue(z.private(self.channel))
+
+    async def test_repair_rechecks_authority_and_targets(self):
+        view = z.RepairAccess([discord.Object(999)])
+        self.i.user.guild_permissions.administrator = False
+        await view.children[0].callback(self.i)
+        self.i.response.send_message.assert_awaited_once()
+        self.i.user.guild_permissions.administrator = True
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        self.i.edit_original_response = AsyncMock()
+        await view.children[0].callback(self.i)
+        self.channel.set_permissions.assert_not_awaited()
+
     async def test_privacy_and_board(self):
         self.assertTrue(await z.allowed(self.i))
         self.channel.id = 123
