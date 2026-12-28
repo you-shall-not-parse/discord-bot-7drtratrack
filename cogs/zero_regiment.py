@@ -18,6 +18,8 @@ from config import MAIN_GUILD_ID
 from data_paths import data_path
 
 CHANNEL = 1587148390238789766
+BOARD_TITLE = "🟢 The Zero Regiment • Weekly leaderboard"
+IMAGE_NAME = "zero-regiment-awards.png"
 BOARD_IMAGE = Path(__file__).resolve().parents[1] / "data" / "Zero Regiment Desert Service Awards.png"
 LONDON = ZoneInfo("Europe/London")
 LOG = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class Records:
                 uid INTEGER, role INTEGER, earned TEXT, selected INTEGER DEFAULT 0,
                 PRIMARY KEY(uid, role));
             CREATE TABLE IF NOT EXISTS boards(monday TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS latest_board(channel INTEGER PRIMARY KEY, message INTEGER);
             CREATE TABLE IF NOT EXISTS pending(uid INTEGER PRIMARY KEY);
         """)
 
@@ -260,6 +263,7 @@ class ZeroRegiment(commands.Cog):
         self.records = Records(data_path("zero_regiment.db"))
         self.lock = asyncio.Lock()
         self.board = Board(self)
+        self.board_lock = asyncio.Lock()
 
     async def cog_load(self):
         self.bot.add_view(self.board)
@@ -313,35 +317,81 @@ class ZeroRegiment(commands.Cog):
                 view = AwardControls(self, uid)
                 if row["mode"] == "all":
                     message += await self.sync_roles(i.user)
+        if not await self.refresh(i.channel):
+            message += "\nYour stats are saved. Use /thezeroboard to post a fresh board."
         if view:
             await i.followup.send(message, view=view, ephemeral=True)
         else:
             await i.followup.send(message, ephemeral=True)
 
-    async def post(self, channel):
+    def standings(self, channel):
         rows = []
         for row in self.records.db.execute("SELECT * FROM members WHERE revision>0"):
             member = channel.guild.get_member(row["uid"])
             if member and channel.permissions_for(member).view_channel:
                 rows.append((row, discord.utils.escape_markdown(member.display_name)))
         embed = discord.Embed(
-            title="🟢 The Zero Regiment • Weekly leaderboard",
+            title=BOARD_TITLE,
             color=discord.Color.dark_green(), timestamp=discord.utils.utcnow(),
-            description="Join in at your own pace. Submit your current totals to appear on the next board. "
+            description="Join in at your own pace. Check-ins update the latest board automatically. "
                         "Blank fields stay unchanged. Reviews are shared here. Award roles are public and opt-in.")
         for key, title in (("days", "🎖️ Alcohol-free days"), ("beers", "🍺 0% beers · 2027")):
             ranked = sorted(((r[key], name) for r, name in rows if r[key]), reverse=True)
             lines = [f"**{n}.** {name} · **{value}**" for n, (value, name) in enumerate(ranked[:10], 1)]
             embed.add_field(name=title, value="\n".join(lines) or "No check-ins yet.", inline=False)
         embed.set_footer(text="7DR • Top 10 by last reported totals • Mondays at 09:00 UK")
-        if BOARD_IMAGE.is_file() and channel.permissions_for(channel.guild.me).attach_files:
-            with closing(discord.File(BOARD_IMAGE, filename="zero-regiment-awards.png")) as artwork:
-                embed.set_image(url=f"attachment://{artwork.filename}")
-                await channel.send(embed=embed, file=artwork, view=self.board,
+        return embed
+
+    def remember_board(self, message):
+        with self.records.db as db:
+            db.execute("INSERT OR REPLACE INTO latest_board VALUES (?, ?)", (CHANNEL, message.id))
+
+    async def refresh(self, channel):
+        if not group_channel(channel):
+            return False
+        async with self.board_lock:
+            try:
+                row = self.records.db.execute(
+                    "SELECT message FROM latest_board WHERE channel=?", (CHANNEL,)
+                ).fetchone()
+                if row:
+                    message = await channel.fetch_message(row["message"])
+                else:
+                    # Boards posted before message IDs were recorded still have persistent buttons.
+                    async for message in channel.history(limit=200):
+                        if (message.author.id == self.bot.user.id and message.embeds
+                                and message.embeds[0].title == BOARD_TITLE
+                                and any(getattr(item, "custom_id", None) == "zero:stats"
+                                        for action in message.components
+                                        for item in getattr(action, "children", ()))):
+                            self.remember_board(message)
+                            break
+                    else:
+                        return False
+                embed = self.standings(channel)
+                if any(item.filename == IMAGE_NAME for item in message.attachments):
+                    embed.set_image(url=f"attachment://{IMAGE_NAME}")
+                await message.edit(embed=embed, attachments=message.attachments,
                                    allowed_mentions=discord.AllowedMentions.none())
+                return True
+            except discord.HTTPException:
+                LOG.warning("Could not refresh the latest Zero Regiment board.", exc_info=True)
+                return False
+
+    async def post(self, channel):
+        async with self.board_lock:
+            self.remember_board(await self.send_board(channel))
+
+    async def send_board(self, channel):
+        embed = self.standings(channel)
+        if BOARD_IMAGE.is_file() and channel.permissions_for(channel.guild.me).attach_files:
+            with closing(discord.File(BOARD_IMAGE, filename=IMAGE_NAME)) as artwork:
+                embed.set_image(url=f"attachment://{artwork.filename}")
+                return await channel.send(embed=embed, file=artwork, view=self.board,
+                                          allowed_mentions=discord.AllowedMentions.none())
         else:
             LOG.warning("Posting without Zero Regiment artwork. Check the PNG and Attach Files permission.")
-            await channel.send(embed=embed, view=self.board, allowed_mentions=discord.AllowedMentions.none())
+            return await channel.send(embed=embed, view=self.board, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="thezeroboard", description="Post the current Zero Regiment leaderboard")
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
@@ -381,6 +431,7 @@ class ZeroRegiment(commands.Cog):
     @weekly.before_loop
     async def wait_ready(self):
         await self.bot.wait_until_ready()
+        await self.refresh(self.bot.get_channel(CHANNEL))
 
 
 async def setup(bot):

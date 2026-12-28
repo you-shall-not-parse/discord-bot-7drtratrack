@@ -25,6 +25,11 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.id = z.CHANNEL
         self.channel.send = AsyncMock()
+        self.message = MagicMock(id=555, edit=AsyncMock())
+        self.message.attachments = [MagicMock(filename=z.IMAGE_NAME)]
+        self.channel.send.return_value = self.message
+        self.channel.fetch_message = AsyncMock(return_value=self.message)
+        self.channel.history.return_value.__aiter__.return_value = []
         self.channel.overwrites = {}
         self.guild = self.channel.guild
         self.guild.id = z.MAIN_GUILD_ID
@@ -120,6 +125,34 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.save(self.i, 1, 0, None, reset=True)
         await self.cog.save(self.i, 2, 7, None)
         self.assertNotIn("Unlocked", self.i.followup.send.await_args.args[0])
+        self.channel.send.assert_not_awaited()
+
+    async def test_check_in_and_reset_edit_only_latest_board(self):
+        self.channel.send.side_effect = [MagicMock(id=444), self.message]
+        await self.cog.post(self.channel)
+        await self.cog.post(self.channel)
+        await self.cog.save(self.i, 0, 1, None)
+        self.channel.fetch_message.assert_awaited_once_with(555)
+        edit = self.message.edit.await_args.kwargs
+        self.assertIn("Member · **1**", edit["embed"].fields[0].value)
+        self.assertEqual(edit["embed"].image.url, f"attachment://{z.IMAGE_NAME}")
+        self.assertEqual(edit["attachments"], self.message.attachments)
+        self.assertNotIn("view", edit)
+        await self.cog.save(self.i, 1, 0, None, reset=True)
+        self.assertNotIn("Member", self.message.edit.await_args.kwargs["embed"].fields[0].value)
+        self.assertEqual(self.channel.send.await_count, 2)
+
+    async def test_recovers_existing_board_and_saved_check_in(self):
+        self.records.record(1, 0, 1, None, TODAY)
+        self.message.author = self.bot.user
+        self.message.embeds = [discord.Embed(title=z.BOARD_TITLE)]
+        self.message.components = [MagicMock(children=[MagicMock(custom_id="zero:stats")])]
+        review = MagicMock(author=self.bot.user, embeds=self.message.embeds, components=[])
+        self.channel.history.return_value.__aiter__.return_value = [review, self.message]
+        self.assertTrue(await self.cog.refresh(self.channel))
+        self.assertIn("Member · **1**", self.message.edit.await_args.kwargs["embed"].fields[0].value)
+        self.assertTrue(await self.cog.refresh(self.channel))
+        self.channel.fetch_message.assert_awaited_once_with(555)
         self.channel.send.assert_not_awaited()
 
     async def test_monday_and_on_demand(self):
