@@ -368,11 +368,7 @@ class ZeroRegiment(commands.Cog):
                             break
                     else:
                         return False
-                embed = self.standings(channel)
-                if any(item.filename == IMAGE_NAME for item in message.attachments):
-                    embed.set_image(url=f"attachment://{IMAGE_NAME}")
-                await message.edit(embed=embed, attachments=message.attachments,
-                                   allowed_mentions=discord.AllowedMentions.none())
+                await self.send_board(channel, message=message)
                 return True
             except discord.HTTPException:
                 LOG.warning("Could not refresh the latest Zero Regiment board.", exc_info=True)
@@ -382,16 +378,24 @@ class ZeroRegiment(commands.Cog):
         async with self.board_lock:
             self.remember_board(await self.send_board(channel))
 
-    async def send_board(self, channel):
+    async def send_board(self, channel, *, message=None):
         embed = self.standings(channel)
+        mentions = discord.AllowedMentions.none()
         if BOARD_IMAGE.is_file() and channel.permissions_for(channel.guild.me).attach_files:
             with closing(discord.File(BOARD_IMAGE, filename=IMAGE_NAME)) as artwork:
                 embed.set_image(url=f"attachment://{artwork.filename}")
+                if message is not None:
+                    # An embedded image can be absent from the fetched attachment list.
+                    # Replace it with one fresh upload, leaving the buttons untouched.
+                    return await message.edit(embed=embed, attachments=[artwork], allowed_mentions=mentions)
                 return await channel.send(embed=embed, file=artwork, view=self.board,
-                                          allowed_mentions=discord.AllowedMentions.none())
-        else:
-            LOG.warning("Posting without Zero Regiment artwork. Check the PNG and Attach Files permission.")
-            return await channel.send(embed=embed, view=self.board, allowed_mentions=discord.AllowedMentions.none())
+                                          allowed_mentions=mentions)
+        LOG.warning("Cannot upload Zero Regiment artwork. Check the PNG and Attach Files permission.")
+        if message is not None:
+            if message.embeds and message.embeds[0].image.url:
+                embed.set_image(url=message.embeds[0].image.url)
+            return await message.edit(embed=embed, allowed_mentions=mentions)
+        return await channel.send(embed=embed, view=self.board, allowed_mentions=mentions)
 
     @app_commands.command(name="thezeroboard", description="Post the current Zero Regiment leaderboard")
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))

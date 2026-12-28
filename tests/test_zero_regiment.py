@@ -136,11 +136,40 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         edit = self.message.edit.await_args.kwargs
         self.assertIn("Member · **1**", edit["embed"].fields[0].value)
         self.assertEqual(edit["embed"].image.url, f"attachment://{z.IMAGE_NAME}")
-        self.assertEqual(edit["attachments"], self.message.attachments)
+        self.assertEqual(len(edit["attachments"]), 1)
+        artwork = edit["attachments"][0]
+        self.assertIsInstance(artwork, discord.File)
+        self.assertEqual(artwork.filename, z.IMAGE_NAME)
         self.assertNotIn("view", edit)
         await self.cog.save(self.i, 1, 0, None, reset=True)
         self.assertNotIn("Member", self.message.edit.await_args.kwargs["embed"].fields[0].value)
         self.assertEqual(self.channel.send.await_count, 2)
+
+    async def test_refresh_restores_missing_image_each_time(self):
+        self.cog.remember_board(self.message)
+        self.message.attachments = []
+        self.message.embeds = [discord.Embed(title=z.BOARD_TITLE)]
+        uploads = []
+        for _ in range(2):
+            self.assertTrue(await self.cog.refresh(self.channel))
+            edit = self.message.edit.await_args.kwargs
+            artwork, = edit["attachments"]
+            self.assertEqual(Path(artwork.fp.name), z.BOARD_IMAGE)
+            self.assertEqual(edit["embed"].image.url, f"attachment://{artwork.filename}")
+            uploads.append(artwork)
+        self.assertIsNot(uploads[0], uploads[1])
+        self.channel.send.assert_not_awaited()
+
+    async def test_refresh_keeps_existing_image_when_upload_unavailable(self):
+        self.cog.remember_board(self.message)
+        self.channel.permissions_for.return_value.attach_files = False
+        url = "https://cdn.discordapp.com/attachments/1/2/zero-regiment-awards.png"
+        self.message.embeds = [discord.Embed(title=z.BOARD_TITLE).set_image(url=url)]
+        with self.assertLogs(z.LOG, level="WARNING"):
+            self.assertTrue(await self.cog.refresh(self.channel))
+        edit = self.message.edit.await_args.kwargs
+        self.assertEqual(edit["embed"].image.url, url)
+        self.assertNotIn("attachments", edit)
 
     async def test_recovers_existing_board_and_saved_check_in(self):
         self.records.record(1, 0, 1, None, TODAY)
