@@ -67,12 +67,22 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         reopened.preferences(1, "all")
         self.assertEqual(reopened.wanted(1), set(z.AWARDS))
 
-    async def test_only_cumulative_2027_totals_and_fresh_forms(self):
+    async def test_beer_totals_carry_over_between_years(self):
+        self.records.record(1, 0, 7, 49, date(2026, 12, 31))
+        self.assertEqual(len(self.records.record(1, 1, None, 50, TODAY)), 1)
+        with patch.object(z, "datetime") as clock:
+            clock.now.return_value = datetime(2028, 1, 1)
+            form = z.CheckIn(self.cog, 1)
+            self.assertIn(form.beers, form.children)
+            self.assertIn("50", form.beers.placeholder)
+        self.assertEqual(len(self.records.record(1, 2, None, 100, date(2028, 1, 1))), 1)
+        self.assertEqual(self.records.profile(1)["beers"], 100)
+
+    async def test_only_cumulative_totals_and_fresh_forms(self):
         self.records.record(1, 0, 7, 50, TODAY)
-        for when, rev, total in [(date(2026, 12, 31), 1, 60), (date(2028, 1, 1), 1, 60),
-                                 (TODAY, 1, 49), (TODAY, 0, 51)]:
+        for rev, total in [(1, 49), (0, 51)]:
             with self.assertRaises(ValueError):
-                self.records.record(1, rev, 0, total, when)
+                self.records.record(1, rev, 0, total, TODAY)
         self.assertEqual(self.records.profile(1)["days"], 7)
 
     async def test_display_subset_and_hide(self):

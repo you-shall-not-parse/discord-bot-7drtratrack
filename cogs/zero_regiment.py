@@ -67,8 +67,8 @@ class Records:
             raise ValueError("Your figures have changed. Please reopen the form.")
         if days is None and beers is None:
             raise ValueError("Enter at least one total.")
-        if beers is not None and (today.year != 2027 or not old["beers"] <= beers <= 99999):
-            raise ValueError("Enter a 2027 beer total at least as high as your previous total during 2027.")
+        if beers is not None and not old["beers"] <= beers <= 99999:
+            raise ValueError(f"Enter a running beer total between {old['beers']} and 99999.")
         if days is not None and not 0 <= days <= 99999:
             raise ValueError("Enter a whole number of days from 0 to 99999.")
         totals = dict(days=old["days"] if days is None else days,
@@ -127,17 +127,15 @@ class CheckIn(discord.ui.Modal, title="Update your totals"):
         self.days = discord.ui.TextInput(label="Consecutive alcohol-free days", required=False,
                                          placeholder=f"Last reported: {row['days']}", max_length=5)
         self.add_item(self.days)
-        self.beers = None
-        if datetime.now(LONDON).year == 2027:
-            self.beers = discord.ui.TextInput(label="Total 0% beers in 2027 (not the increase)",
-                                              placeholder=f"Last reported: {row['beers']}",
-                                              required=False, max_length=5)
-            self.add_item(self.beers)
+        self.beers = discord.ui.TextInput(label="Running total of 0% beers",
+                                          placeholder=f"Last reported: {row['beers']}",
+                                          required=False, max_length=5)
+        self.add_item(self.beers)
 
     async def on_submit(self, i):
         if not await allowed(i):
             return
-        values = [self.days.value, self.beers.value if self.beers else ""]
+        values = [self.days.value, self.beers.value]
         if any(v and not v.isdecimal() for v in values):
             return await i.response.send_message("Please use whole numbers only.", ephemeral=True)
         await self.cog.save(i, self.revision, *(int(v) if v else None for v in values))
@@ -247,7 +245,7 @@ class Board(PrivateView):
         row = self.cog.records.profile(i.user.id)
         earned = self.cog.records.earned(i.user.id)
         embed = discord.Embed(title="Your Zero Regiment record", color=discord.Color.dark_green())
-        for key, title in (("days", "🎖️ Consecutive days"), ("beers", "🍺 0% beers in 2027")):
+        for key, title in (("days", "🎖️ Consecutive days"), ("beers", "🍺 Total 0% beers")):
             lines = []
             for role, (metric, target, name) in AWARDS.items():
                 if metric == key:
@@ -309,7 +307,7 @@ class ZeroRegiment(commands.Cog):
                 return await i.followup.send(str(error), ephemeral=True)
             row = self.records.profile(uid)
             message = ("Streak reset privately. Every new start counts." if reset else
-                       f"Saved • {row['days']} days · {row['beers']} alcohol-free beers in 2027.")
+                       f"Saved • {row['days']} days · {row['beers']} alcohol-free beers.")
             view = None
             if new:
                 message += "\n🎖️ Unlocked " + ", ".join(AWARDS[r][2] for r in new)
@@ -332,10 +330,10 @@ class ZeroRegiment(commands.Cog):
                 rows.append((row, discord.utils.escape_markdown(member.display_name)))
         embed = discord.Embed(
             title=BOARD_TITLE,
-            color=discord.Color.dark_green(), timestamp=discord.utils.utcnow(),
+            color=discord.Color.dark_green(),
             description="Join in at your own pace. Check-ins update the latest board automatically. "
                         "Blank fields stay unchanged. Reviews are shared here. Award roles are public and opt-in.")
-        for key, title in (("days", "🎖️ Alcohol-free days"), ("beers", "🍺 0% beers · 2027")):
+        for key, title in (("days", "🎖️ Alcohol-free days"), ("beers", "🍺 Total 0% beers")):
             ranked = sorted(((r[key], name) for r, name in rows if r[key]), reverse=True)
             lines = [f"**{n}.** {name} · **{value}**" for n, (value, name) in enumerate(ranked[:10], 1)]
             embed.add_field(name=title, value="\n".join(lines) or "No check-ins yet.", inline=False)

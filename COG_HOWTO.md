@@ -13,7 +13,7 @@ Use the last menu in **add-some-roles** to join or leave. The access role is vis
 
 Check-ins and resets update the latest board in place. Earlier boards remain snapshots. Use `/thezeroboard` inside the private chat for a fresh board. The bot also posts every Monday at 09:00 UK time, catching up later that Monday if it was offline. Each board shows the top ten positive results in each category.
 
-- **Submit stats** records your current consecutive days and your running total of 0% beers for 2027. Days change only when you report them. Enter the full beer total during 2027, leaving unchanged fields blank.
+- **Submit stats** records your current consecutive days and your running total of 0% beers. Enter the full total and leave unchanged fields blank. The beer count carries over from year to year.
 - **Reset streak** asks for private confirmation. You keep your beer count and all earned awards.
 - **Review a drink** shares your name, review and optional image with the group.
 - **My achievements** shows earned awards and remaining milestones privately. **Award roles** lets you show all current and future awards, choose specific awards, or hide them all. Public awards start off. Hide awards before leaving if you want them removed.
