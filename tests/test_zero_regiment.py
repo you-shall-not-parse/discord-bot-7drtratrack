@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from cogs import zero_regiment as z
-from cogs.reaction_roles import ReactionRoleView
+from cogs.reaction_roles import ReactionRoleView, ZERO_ROLE_ID
 
 TODAY = date(2027, 1, 4)
 
@@ -28,8 +28,6 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         self.channel.overwrites = {}
         self.guild = self.channel.guild
         self.guild.id = z.MAIN_GUILD_ID
-        self.channel.overwrites_for.side_effect = lambda target: discord.PermissionOverwrite(
-            view_channel=target is not self.guild.default_role, send_messages=True, read_message_history=True)
         self.channel.set_permissions = AsyncMock()
         self.bot.get_channel.return_value = self.channel
         self.i = MagicMock()
@@ -37,6 +35,7 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         self.i.guild = self.guild
         self.i.response = AsyncMock()
         self.i.followup.send = AsyncMock()
+        self.i.user.get_role.return_value = None
         self.i.user.id = 1
         self.i.user.guild = self.guild
         self.i.user.display_name = "Member"
@@ -74,7 +73,7 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
     async def test_display_subset_and_hide(self):
         first, second = self.records.record(1, 0, 30, None, TODAY)
         self.records.preferences(1, "selected", {first})
-        self.i.user.roles = [discord.Object(second), discord.Object(z.ZERO_ROLE_ID)]
+        self.i.user.roles = [discord.Object(second)]
         await self.cog.sync_roles(self.i.user)
         self.assertEqual(self.i.user.remove_roles.await_args.args[0].id, second)
         self.assertEqual(self.i.user.add_roles.await_args.args[0].id, first)
@@ -85,78 +84,29 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.sync_roles(self.i.user)
         self.assertEqual(self.i.user.remove_roles.await_args.args[0].id, first)
 
-    async def test_admin_role_can_view_without_exempting_other_roles(self):
-        admin = MagicMock(spec=discord.Role, id=1213495462632361994)
-        other = MagicMock(spec=discord.Role, id=1234)
-        admin.permissions = other.permissions = discord.Permissions.none()
-        self.channel.overwrites = {admin: discord.PermissionOverwrite(view_channel=True)}
-        self.assertTrue(z.private(self.channel))
-        self.i.user.get_role.return_value = None
-        self.assertFalse(await z.allowed(self.i))
-        self.channel.overwrites[other] = discord.PermissionOverwrite(view_channel=True)
-        self.assertFalse(z.private(self.channel))
-        self.assertEqual(set(z.extra_grants(self.channel)), {other})
-
-    async def test_bot_role_overwrite_allows_only_this_bot(self):
-        self.guild.me = MagicMock(spec=discord.Member, id=100)
-        role = MagicMock(spec=discord.Role, id=101)
-        role.permissions = discord.Permissions.none()
-        self.channel.overwrites = {role: discord.PermissionOverwrite(view_channel=True)}
-        self.guild.self_role = role
-        self.assertTrue(z.private(self.channel))
-        self.guild.self_role = None
-        self.assertFalse(z.private(self.channel))
-        self.guild.self_role = MagicMock(spec=discord.Role, id=102)
-        self.assertFalse(z.private(self.channel))
-
-    async def test_admin_review_and_repair(self):
-        role = MagicMock(spec=discord.Role, id=1234, mention="<@&1234>")
-        role.permissions = discord.Permissions.none()
-        grant = discord.PermissionOverwrite(view_channel=True, send_messages=False)
-        self.channel.overwrites = {role: grant}
-        with self.assertLogs(z.LOG, level="WARNING") as logs:
-            await self.cog.weekly()
-            await self.cog.weekly()
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn("1234", logs.output[0])
-        self.i.user.guild_permissions.administrator = True
+    async def test_channel_access_is_enough_for_controls_and_board(self):
+        self.channel.overwrites = {discord.Object(999): discord.PermissionOverwrite(view_channel=True)}
+        self.assertTrue(await self.cog.board.interaction_check(self.i))
+        await self.cog.board.stats.callback(self.i)
+        self.i.response.send_modal.assert_awaited_once()
+        self.records.record(1, 0, 180, 200, TODAY)
         await z.ZeroRegiment.thezeroboard.callback(self.cog, self.i)
-        prompt = self.i.response.send_message.await_args
-        self.assertTrue(prompt.kwargs["ephemeral"])
-        self.assertIn(role.mention, prompt.args[0])
-        self.channel.set_permissions.assert_not_awaited()
-        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
-        self.i.edit_original_response = AsyncMock()
-        await prompt.kwargs["view"].children[0].callback(self.i)
-        changes = self.channel.set_permissions.await_args.kwargs["overwrite"]
-        self.assertIsNone(changes.view_channel)
-        self.assertFalse(changes.send_messages)
-        self.channel.send.assert_not_awaited()
-        self.assertTrue(z.private(self.channel))
-
-    async def test_repair_rechecks_authority_and_targets(self):
-        view = z.RepairAccess([discord.Object(999)])
-        self.i.user.guild_permissions.administrator = False
-        await view.children[0].callback(self.i)
-        self.i.response.send_message.assert_awaited_once()
-        self.i.user.guild_permissions.administrator = True
-        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
-        self.i.edit_original_response = AsyncMock()
-        await view.children[0].callback(self.i)
+        self.assertIn("Member", str(self.channel.send.await_args.kwargs["embed"].fields))
+        self.i.user.get_role.assert_not_called()
+        self.channel.overwrites_for.assert_not_called()
         self.channel.set_permissions.assert_not_awaited()
 
-    async def test_privacy_and_board(self):
-        self.assertTrue(await z.allowed(self.i))
+    async def test_controls_stay_in_designated_channel_and_server(self):
         self.channel.id = 123
         await z.ZeroRegiment.thezeroboard.callback(self.cog, self.i)
         self.channel.send.assert_not_awaited()
         self.channel.id = z.CHANNEL
-        self.channel.overwrites = {discord.Object(999): discord.PermissionOverwrite(view_channel=True)}
-        self.assertFalse(await z.allowed(self.i))
-        self.channel.overwrites = {}
-        self.i.user.get_role.return_value = None
-        self.assertFalse(await z.allowed(self.i))
+        self.guild.id = 123
+        self.assertFalse(await self.cog.board.interaction_check(self.i))
+
+    async def test_former_viewers_are_omitted(self):
         self.records.record(1, 0, 180, 200, TODAY)
+        self.channel.permissions_for.return_value.view_channel = False
         await self.cog.post(self.channel)
         self.assertNotIn("Member", str(self.channel.send.await_args.kwargs["embed"].fields))
 
@@ -182,6 +132,8 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.weekly()
             self.channel.send.assert_awaited_once()
         await z.ZeroRegiment.thezeroboard.callback(self.cog, self.i)
+        self.channel.overwrites_for.assert_not_called()
+        self.channel.set_permissions.assert_not_awaited()
         self.assertEqual(self.channel.send.await_count, 2)
         for post in self.channel.send.await_args_list:
             artwork = post.kwargs["file"]
@@ -199,7 +151,7 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
     async def test_views(self):
         self.assertTrue(self.cog.board.is_persistent())
         self.assertEqual(len(self.cog.board.children), 5)
-        self.assertEqual(ReactionRoleView(None).children[-1].role_choices["zero"][1], z.ZERO_ROLE_ID)
+        self.assertEqual(ReactionRoleView(None).children[-1].role_choices["zero"][1], ZERO_ROLE_ID)
         if hasattr(discord.ui, "FileUpload"):
             review = z.Review()
             self.assertFalse(review.photo.required)
@@ -214,17 +166,3 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
             post = self.channel.send.await_args.kwargs
             self.assertEqual(post["files"], [photo.to_file.return_value])
             self.assertEqual(post["embed"].image.url, "attachment://review.png")
-
-    async def test_channel_setup_preserves_unrelated_permissions(self):
-        everyone = discord.PermissionOverwrite(add_reactions=False)
-        access = discord.PermissionOverwrite(attach_files=True)
-        self.channel.overwrites_for.side_effect = lambda target: (
-            everyone if target is self.guild.default_role else access)
-        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
-        await self.cog.weekly()
-        self.assertFalse(everyone.view_channel)
-        self.assertFalse(everyone.add_reactions)
-        self.assertTrue(access.view_channel and access.send_messages and access.read_message_history)
-        self.assertTrue(access.attach_files)
-        self.assertEqual(self.channel.set_permissions.await_count, 2)
-

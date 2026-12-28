@@ -9,7 +9,7 @@ Each section explains three things:
 
 ## The Zero Regiment
 
-Use the last menu in **add-some-roles** to join or leave. The access role is visible on your Discord profile. Joining gives you the private chat without putting you on the leaderboard. Leaving excludes you from future boards. Previous posts remain in the chat.
+Use the last menu in **add-some-roles** to join or leave. The access role is visible on your Discord profile. Joining gives you the private chat without putting you on the leaderboard. Losing channel access excludes you from future boards. Previous posts remain in the chat.
 
 Use `/thezeroboard` inside the private chat for a fresh board. The bot also posts every Monday at 09:00 UK time, catching up later that Monday if it was offline. Each board shows the top ten positive results in each category.
 
@@ -18,9 +18,7 @@ Use `/thezeroboard` inside the private chat for a fresh board. The bot also post
 - **Review a drink** shares your name, review and optional image with the group.
 - **My achievements** shows earned awards and remaining milestones privately. **Award roles** lets you show all current and future awards, choose specific awards, or hide them all. Public awards start off. Hide awards before leaving if you want them removed.
 
-Staff should place the bot above the access and award roles and grant Manage Roles, View Channel, Send Messages, Embed Links and Attach Files. The bot sets the private channel's @everyone view denial and the group's chat permissions. The 7DR administration role (`1213495462632361994`) may retain View Channel access. Discord administrators retain access. Explicit viewing grants outside the group, bot and these administrators pause posting. Keep `zero_regiment.db` in the persistent bot data directory private.
-
-If posting pauses, a server administrator can run `/thezeroboard` inside the private channel to see the extra View Channel grants privately. Review the list before confirming removal. This clears only those viewing grants and may remove access for the listed roles or members. For unresolved entries, review the channel permissions manually. Once the check passes, a group member can run the command again to post.
+Staff manage privacy in Discord for channel `1587148390238789766`. Anyone with channel access can use the board, including members without the Zero Regiment role. The bot leaves channel permissions unchanged. Grant the Zero Regiment role access in Discord for self-service membership. The bot needs View Channel, Send Messages, Embed Links and Attach Files, plus Manage Roles and a position above the access and award roles for role assignment. Keep `zero_regiment.db` in the persistent bot data directory private.
 
 ## `hllv_names.py`
 
