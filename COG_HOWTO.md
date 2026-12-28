@@ -7,6 +7,19 @@ Each section explains three things:
 - how members or staff normally use it
 - rules or limitations that matter in practice
 
+## The Zero Regiment
+
+Use the last menu in **add-some-roles** to join or leave. The access role is visible on your Discord profile. Joining gives you the private chat without putting you on the leaderboard. Leaving excludes you from future boards. Previous posts remain in the chat.
+
+Use `/thezeroboard` inside the private chat for a fresh board. The bot also posts every Monday at 09:00 UK time, catching up later that Monday if it was offline. Each board shows the top ten positive results in each category.
+
+- **Submit stats** records your current consecutive days and your running total of 0% beers for 2027. Days change only when you report them. Enter the full beer total during 2027, leaving unchanged fields blank.
+- **Reset streak** asks for private confirmation. You keep your beer count and all earned awards.
+- **Review a drink** shares your name, review and optional image with the group.
+- **My achievements** shows earned awards and remaining milestones privately. **Award roles** lets you show all current and future awards, choose specific awards, or hide them all. Public awards start off. Hide awards before leaving if you want them removed.
+
+Staff should place the bot above the access and award roles and grant Manage Roles, View Channel, Send Messages, Embed Links and Attach Files. The bot sets the private channel's @everyone view denial and the group's chat permissions. Extra explicit viewing grants outside the group, bot and administrators pause posting. Discord administrators retain access. Keep `zero_regiment.db` in the persistent bot data directory private.
+
 ## `hllv_names.py`
 
 Overview: Maintains a public directory that maps Discord members to their HLLV in-game names.

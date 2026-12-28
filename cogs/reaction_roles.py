@@ -22,6 +22,7 @@ from state_io import atomic_json_dump
 logger = logging.getLogger(__name__)
 
 ROLE_SELECTOR_CHANNEL_ID = 1099248200776421406
+ZERO_ROLE_ID = 1587145665279164618
 STATE_PATH = Path(data_path("reaction_roles.json"))
 BIRTHDAY_CHANNEL_ID = 1098333222540152944
 BIRTHDAY_DB_PATH = data_path("birthdays.db")
@@ -274,6 +275,15 @@ class ReactionRoleView(discord.ui.View):
             )
         )
         self.add_item(BirthdayActionSelect(cog))
+        self.add_item(
+            RoleCategorySelect(
+                cog,
+                category_name="Zero Regiment",
+                role_choices={"zero": ("The Zero Regiment", ZERO_ROLE_ID, "🟢")},
+                custom_id="reaction_roles:zero",
+                placeholder="Join or leave The Zero Regiment…",
+            )
+        )
 
 
 class ReactionRolePushView(discord.ui.View):
@@ -407,6 +417,12 @@ class ReactionRoles(commands.Cog):
                 "Use the birthday menu to add, update, remove, or view birthdays. Enter `DD MM YYYY`, "
                 "or leave the year blank as `DD MM` to keep your birth year and age private."
             ),
+            inline=False,
+        )
+        embed.add_field(
+            name="The Zero Regiment",
+            value="Taking a break from alcohol? Join a private chat for support. "
+                  "The access role is visible on your profile. Check-ins and awards are optional.",
             inline=False,
         )
         embed.set_footer(text="You may change your role selections or birthday at any time.")

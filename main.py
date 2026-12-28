@@ -52,6 +52,7 @@ EXTENSIONS = (
     "cogs.applyroletomessage",
     "cogs.supporters_embed",
     "cogs.reaction_roles",
+    "cogs.zero_regiment",
     "cogs.raid",
     "cogs.strategic_review_note",
     "cogs.bulkdelete",
