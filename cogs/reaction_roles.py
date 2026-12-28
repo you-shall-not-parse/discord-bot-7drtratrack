@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 ROLE_SELECTOR_CHANNEL_ID = 1099248200776421406
 ZERO_ROLE_ID = 1587145665279164618
+ZERO_CHANNEL_ID = 1587148390238789766
 STATE_PATH = Path(data_path("reaction_roles.json"))
 BIRTHDAY_CHANNEL_ID = 1098333222540152944
 BIRTHDAY_DB_PATH = data_path("birthdays.db")
@@ -819,6 +820,8 @@ class ReactionRoles(commands.Cog):
         if not roles_to_change:
             if selected_role is None:
                 message = f"You do not currently have a {category_name.lower()} role to remove."
+            elif selected_role.id == ZERO_ROLE_ID:
+                message = f"You're already in **The Zero Regiment**. Open the private chat here → <#{ZERO_CHANNEL_ID}>"
             else:
                 message = f"You already have **{selected_label}**."
             await interaction.followup.send(message, ephemeral=True)
@@ -845,6 +848,8 @@ class ReactionRoles(commands.Cog):
 
         if selected_role is None:
             message = f"Removed your {category_name.lower()} role."
+        elif selected_role.id == ZERO_ROLE_ID:
+            message = f"Welcome to **The Zero Regiment**! Join the private chat here → <#{ZERO_CHANNEL_ID}>"
         else:
             message = f"Your {category_name.lower()} is now **{selected_label}**."
         await interaction.followup.send(message, ephemeral=True)

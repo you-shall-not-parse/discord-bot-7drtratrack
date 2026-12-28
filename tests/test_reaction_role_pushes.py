@@ -49,6 +49,22 @@ class ReactionRolePushTests(unittest.IsolatedAsyncioTestCase):
     async def push(self, category="play_style", **kwargs) -> None:
         await ReactionRoles.push_reaction_roles.callback(self.cog, self.interaction, category, self.channel, **kwargs)
 
+    async def test_zero_regiment_join_links_private_channel(self):
+        menu = self.cog._view.children[-1]
+        role = MagicMock(spec=discord.Role, id=1587145665279164618, managed=False)
+        role.__ge__.return_value = False
+        self.guild.get_role = MagicMock(return_value=role)
+        self.guild.me.guild_permissions = discord.Permissions(manage_roles=True)
+        self.guild.me.top_role = MagicMock()
+        for held, selection in [([], "zero"), ([role], "zero"), ([role], "remove")]:
+            self.member.roles = held
+            await self.cog.apply_selection(self.interaction, category_name=menu.category_name,
+                                           role_choices=menu.role_choices, selected_value=selection)
+            reply = self.interaction.followup.send.await_args
+            self.assertTrue(reply.kwargs["ephemeral"])
+            self.assertEqual("<#1587148390238789766>" in reply.args[0], selection == "zero")
+        self.member.add_roles.assert_awaited_once()
+
     async def test_administration_can_post_one_section_for_exactly_one_week(self) -> None:
         now = discord.utils.utcnow()
         with patch("cogs.reaction_roles.discord.utils.utcnow", return_value=now):
