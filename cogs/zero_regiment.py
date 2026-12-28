@@ -105,7 +105,7 @@ def private(channel):
             and all(target.id in (ZERO_ROLE_ID, channel.guild.me.id)
                     or overwrite.view_channel is not True
                     or (isinstance(target, discord.Role) and (
-                        target.permissions.administrator or target == channel.guild.me.bot_role))
+                        target.permissions.administrator or target == channel.guild.self_role))
                     or (isinstance(target, discord.Member) and target.guild_permissions.administrator)
                     for target, overwrite in channel.overwrites.items()))
 
