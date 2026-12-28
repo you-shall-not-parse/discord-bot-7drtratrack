@@ -18,21 +18,23 @@ from config import MAIN_GUILD_ID
 from data_paths import data_path
 
 CHANNEL = 1587148390238789766
+ADMIN_ROLE_ID = 1213495462632361994
 BOARD_TITLE = "🟢 The Zero Regiment • Weekly leaderboard"
 IMAGE_NAME = "zero-regiment-awards.png"
 BOARD_IMAGE = Path(__file__).resolve().parents[1] / "data" / "Zero Regiment Desert Service Awards.png"
 LONDON = ZoneInfo("Europe/London")
 LOG = logging.getLogger(__name__)
-# Role IDs are stable achievement keys, independent of display preferences.
+# Lowest to highest display priority across both categories.
 AWARDS = {
     1587151376004284617: ("days", 7, "Patrol Ribbon"),
-    1587151412553318410: ("days", 30, "Campaign Star"),
-    1587151435559211059: ("days", 90, "Endurance Medal"),
-    1587151459731116133: ("days", 180, "Iron Cross of Endurance"),
     1587151216176275607: ("beers", 50, "Designated Marksman"),
+    1587151412553318410: ("days", 30, "Campaign Star"),
     1587151301798666411: ("beers", 100, "Boozeless Brigadier"),
+    1587151435559211059: ("days", 90, "Endurance Medal"),
     1587151362586714213: ("beers", 200, "Zero Percent Hero"),
+    1587151459731116133: ("days", 180, "Iron Cross of Endurance"),
 }
+MODES = {"all": "Highest unlocked award", "selected": "Highest selected award", "off": "Hidden"}
 
 
 class Records:
@@ -61,14 +63,15 @@ class Records:
     def earned(self, uid):
         return dict(self.db.execute("SELECT role, selected FROM awards WHERE uid=?", (uid,)))
 
-    def record(self, uid, revision, days, beers, today):
+    def record(self, uid, revision, days, beers, today, *, correction=False):
         old = self.profile(uid)
         if revision != old["revision"]:
             raise ValueError("Your figures have changed. Please reopen the form.")
         if days is None and beers is None:
             raise ValueError("Enter at least one total.")
-        if beers is not None and not old["beers"] <= beers <= 99999:
-            raise ValueError(f"Enter a running beer total between {old['beers']} and 99999.")
+        minimum = 0 if correction else old["beers"]
+        if beers is not None and not minimum <= beers <= 99999:
+            raise ValueError(f"Enter a running beer total between {minimum} and 99999.")
         if days is not None and not 0 <= days <= 99999:
             raise ValueError("Enter a whole number of days from 0 to 99999.")
         totals = dict(days=old["days"] if days is None else days,
@@ -96,8 +99,11 @@ class Records:
 
     def wanted(self, uid):
         mode = self.profile(uid)["mode"]
-        return {role for role, selected in self.earned(uid).items()
-                if mode == "all" or (mode == "selected" and selected)}
+        earned = self.earned(uid)
+        for role in reversed(AWARDS):
+            if role in earned and (mode == "all" or (mode == "selected" and earned[role])):
+                return {role}
+        return set()
 
 
 def group_channel(channel):
@@ -181,9 +187,9 @@ class AwardControls(PrivateView):
         earned = cog.records.earned(uid)
         if earned:
             menu = discord.ui.Select(
-                placeholder="Show only the awards you choose…", max_values=len(earned),
-                options=[discord.SelectOption(label=AWARDS[r][2], value=str(r), default=bool(selected))
-                         for r, selected in earned.items()],
+                placeholder="Show the highest of your choices…", max_values=len(earned),
+                options=[discord.SelectOption(label=AWARDS[r][2], value=str(r), default=bool(earned[r]))
+                         for r in reversed(AWARDS) if r in earned],
             )
 
             async def choose(i):
@@ -192,7 +198,7 @@ class AwardControls(PrivateView):
             menu.callback = choose
             self.add_item(menu)
 
-    @discord.ui.button(label="Show all & future awards", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Auto-show highest award", style=discord.ButtonStyle.success)
     async def enable(self, i, button):
         await self.cog.change(i, "all")
 
@@ -210,6 +216,46 @@ class Reset(PrivateView):
     @discord.ui.button(label="Confirm reset", style=discord.ButtonStyle.danger)
     async def confirm(self, i, button):
         await self.cog.save(i, self.revision, 0, None, reset=True)
+
+
+def can_manage_stats(user):
+    return user.guild_permissions.administrator or user.get_role(ADMIN_ROLE_ID) is not None
+
+
+class ConfirmStats(PrivateView):
+    def __init__(self, cog, actor_id, member, revision, days, beers):
+        super().__init__(timeout=120)
+        self.cog = cog
+        self.actor_id = actor_id
+        self.member = member
+        self.revision = revision
+        self.days = days
+        self.beers = beers
+
+    @discord.ui.button(label="Confirm changes", style=discord.ButtonStyle.danger)
+    async def confirm(self, i, button):
+        if i.user.id != self.actor_id or not can_manage_stats(i.user):
+            return await i.response.send_message("You cannot confirm this change.", ephemeral=True)
+        await i.response.defer()
+        warning = ""
+        async with self.cog.lock:
+            try:
+                self.cog.records.record(self.member.id, self.revision, self.days, self.beers,
+                                        datetime.now(LONDON).date(), correction=True)
+            except ValueError:
+                return await i.edit_original_response(
+                    content="These totals changed. Run /zerostats again to review the latest figures.", view=None)
+            if self.cog.records.profile(self.member.id)["mode"] != "off":
+                warning = await self.cog.sync_roles(self.member)
+        if not await self.cog.refresh(i.channel):
+            warning += "\nUse /thezeroboard to post the updated standings."
+        await i.edit_original_response(
+            content=f"Saved for {self.member.mention} • {self.days} days · {self.beers} beers.{warning}",
+            view=None, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Cancel")
+    async def cancel(self, i, button):
+        await i.response.edit_message(content="Cancelled. No totals changed.", view=None)
 
 
 class Board(PrivateView):
@@ -236,8 +282,9 @@ class Board(PrivateView):
     async def roles(self, i, button):
         mode = self.cog.records.profile(i.user.id)["mode"]
         await i.response.send_message(
-            f"Public roles are set to **{mode}**. Show all to include future awards, "
-            "or select individual unlocked awards to display only those. Hiding keeps your achievements.",
+            f"Public award • **{MODES[mode]}**\n"
+            "Auto-show displays your highest award across both categories, including future unlocks. "
+            "Choose a shortlist to display only its highest award. Hiding keeps your achievements.",
             view=AwardControls(self.cog, i.user.id), ephemeral=True)
 
     @discord.ui.button(label="My achievements", custom_id="zero:progress", row=1)
@@ -295,7 +342,7 @@ class ZeroRegiment(commands.Cog):
         async with self.lock:
             self.records.preferences(i.user.id, mode, selected)
             warning = await self.sync_roles(i.user)
-        await i.edit_original_response(content=f"Public award settings saved ({mode}).{warning}", view=None)
+        await i.edit_original_response(content=f"Public award • {MODES[mode]}.{warning}", view=None)
 
     async def save(self, i, revision, days, beers, reset=False):
         await i.response.defer(ephemeral=True, thinking=True)
@@ -311,7 +358,7 @@ class ZeroRegiment(commands.Cog):
             view = None
             if new:
                 message += "\n🎖️ Unlocked " + ", ".join(AWARDS[r][2] for r in new)
-                message += ".\nPublic roles are optional. Choose which to show below."
+                message += ".\nPublic awards are optional. Only the highest eligible award is shown."
                 view = AwardControls(self, uid)
                 if row["mode"] == "all":
                     message += await self.sync_roles(i.user)
@@ -395,6 +442,39 @@ class ZeroRegiment(commands.Cog):
             return await message.edit(embed=embed, allowed_mentions=mentions)
         return await channel.send(embed=embed, view=self.board, allowed_mentions=mentions)
 
+    @app_commands.command(name="zerostats", description="Staff • Correct or reset a member's Zero Regiment totals")
+    @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
+    @app_commands.describe(member="Member whose totals need correcting",
+                           days="New consecutive day count. Omit to keep the current count.",
+                           beers="New total of 0% beers. Omit to keep the current total.",
+                           reset="Set both totals to zero and retain achievements")
+    async def zerostats(self, interaction: discord.Interaction, member: discord.Member,
+                        days: app_commands.Range[int, 0, 99999] | None = None,
+                        beers: app_commands.Range[int, 0, 99999] | None = None,
+                        reset: bool = False):
+        if not await allowed(interaction):
+            return
+        reply = interaction.response.send_message
+        if not can_manage_stats(interaction.user):
+            return await reply("Only 7DR or Discord administrators can change totals.", ephemeral=True)
+        if member.bot:
+            return await reply("Choose a member account.", ephemeral=True)
+        if reset and (days is not None or beers is not None):
+            return await reply("Use reset on its own, or enter new totals.", ephemeral=True)
+        if reset:
+            days = beers = 0
+        if days is None and beers is None:
+            return await reply("Enter days, beers, or choose reset.", ephemeral=True)
+        row = self.records.profile(member.id)
+        days = row["days"] if days is None else days
+        beers = row["beers"] if beers is None else beers
+        await reply(
+            f"Update {member.mention}?\nDays • {row['days']} → **{days}**\n"
+            f"0% beers • {row['beers']} → **{beers}**\n"
+            "Earned awards and display preferences stay saved. The latest board will update.",
+            view=ConfirmStats(self, interaction.user.id, member, row["revision"], days, beers),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     @app_commands.command(name="thezeroboard", description="Post the current Zero Regiment leaderboard")
     @app_commands.guilds(discord.Object(id=MAIN_GUILD_ID))
     async def thezeroboard(self, interaction: discord.Interaction):
@@ -433,7 +513,15 @@ class ZeroRegiment(commands.Cog):
     @weekly.before_loop
     async def wait_ready(self):
         await self.bot.wait_until_ready()
-        await self.refresh(self.bot.get_channel(CHANNEL))
+        channel = self.bot.get_channel(CHANNEL)
+        if group_channel(channel):
+            # Convert existing multi-role displays through the normal retry queue.
+            with self.records.db as db:
+                for uid, in db.execute("SELECT uid FROM members WHERE mode != 'off'").fetchall():
+                    member = channel.guild.get_member(uid)
+                    if member and {r.id for r in member.roles} & AWARDS.keys() != self.records.wanted(uid):
+                        db.execute("INSERT OR IGNORE INTO pending VALUES (?)", (uid,))
+            await self.refresh(channel)
 
 
 async def setup(bot):

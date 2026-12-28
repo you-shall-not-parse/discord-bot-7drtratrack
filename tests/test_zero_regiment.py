@@ -65,7 +65,83 @@ class ZeroTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reopened.wanted(1))
         self.assertEqual(len(reopened.earned(1)), 7)
         reopened.preferences(1, "all")
-        self.assertEqual(reopened.wanted(1), set(z.AWARDS))
+        self.assertEqual(reopened.wanted(1), {1587151459731116133})
+
+    async def test_priority_across_categories_and_selected_subset(self):
+        self.records.preferences(1, "all")
+        stages = [(7, 0, "Patrol Ribbon"), (7, 50, "Designated Marksman"),
+                  (30, 50, "Campaign Star"), (30, 100, "Boozeless Brigadier"),
+                  (90, 100, "Endurance Medal"), (90, 200, "Zero Percent Hero"),
+                  (180, 200, "Iron Cross of Endurance")]
+        for revision, (days, beers, expected) in enumerate(stages):
+            self.records.record(1, revision, days, beers, TODAY)
+            role, = self.records.wanted(1)
+            self.assertEqual(z.AWARDS[role][2], expected)
+        self.records.preferences(1, "selected", {1587151412553318410, 1587151301798666411})
+        self.assertEqual(self.records.wanted(1), {1587151301798666411})
+
+    async def test_existing_multiple_roles_are_consolidated_on_startup(self):
+        self.records.record(1, 0, 180, 200, TODAY)
+        self.records.preferences(1, "all")
+        self.i.user.roles = [discord.Object(r) for r in [*z.AWARDS, ZERO_ROLE_ID]]
+        self.bot.wait_until_ready = AsyncMock()
+        await self.cog.wait_ready()
+        await self.cog.weekly()
+        removed = {call.args[0].id for call in self.i.user.remove_roles.await_args_list}
+        self.assertEqual(removed, set(z.AWARDS) - {1587151459731116133})
+        self.i.user.add_roles.assert_not_awaited()
+
+    async def staff_preview(self, **kwargs):
+        self.i.user.guild_permissions.administrator = False
+        self.i.user.get_role.side_effect = lambda rid: discord.Object(rid) if rid == z.ADMIN_ROLE_ID else None
+        self.i.edit_original_response = AsyncMock()
+        member = MagicMock(id=2, bot=False, guild=self.guild)
+        await z.ZeroRegiment.zerostats.callback(self.cog, self.i, member, **kwargs)
+        reply = self.i.response.send_message.await_args
+        self.assertTrue(reply.kwargs["ephemeral"])
+        return reply.kwargs.get("view")
+
+    async def test_staff_correction_and_reset_keep_history(self):
+        self.records.record(2, 0, 7, 51, TODAY)
+        self.cog.refresh = AsyncMock(return_value=True)
+        view = await self.staff_preview(beers=12)
+        self.assertEqual(self.records.profile(2)["beers"], 51)
+        await view.confirm.callback(self.i)
+        self.assertEqual(self.records.profile(2)["beers"], 12)
+        self.assertEqual(self.records.profile(2)["days"], 7)
+        view = await self.staff_preview(reset=True)
+        await view.confirm.callback(self.i)
+        row = self.records.profile(2)
+        self.assertEqual((row["days"], row["beers"], row["mode"]), (0, 0, "off"))
+        self.assertEqual(len(self.records.earned(2)), 2)
+        self.assertEqual(self.cog.refresh.await_count, 2)
+        self.guild.fetch_member.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_staff_correction_upgrades_opted_in_member(self):
+        self.records.preferences(2, "all")
+        target = MagicMock(id=2, roles=[], add_roles=AsyncMock())
+        self.guild.fetch_member.return_value = target
+        view = await self.staff_preview(days=90, beers=200)
+        await view.confirm.callback(self.i)
+        target.add_roles.assert_awaited_once()
+        self.assertEqual(target.add_roles.await_args.args[0].id, 1587151362586714213)
+        self.assertEqual(len(self.records.earned(2)), 6)
+
+    async def test_staff_command_rejects_unauthorised_conflicting_and_stale_changes(self):
+        self.i.user.guild_permissions.administrator = False
+        await z.ZeroRegiment.zerostats.callback(self.cog, self.i, MagicMock(bot=False), days=7)
+        self.assertNotIn("view", self.i.response.send_message.await_args.kwargs)
+        self.assertIsNone(await self.staff_preview(reset=True, days=7))
+        self.assertIsNone(await self.staff_preview())
+        view = await self.staff_preview(days=30)
+        self.records.record(2, 0, 1, None, TODAY)
+        await view.confirm.callback(self.i)
+        self.assertEqual(self.records.profile(2)["days"], 1)
+        view = await self.staff_preview(reset=True)
+        self.i.user.get_role.side_effect = None
+        await view.confirm.callback(self.i)
+        self.assertEqual(self.records.profile(2)["days"], 1)
 
     async def test_beer_totals_carry_over_between_years(self):
         self.records.record(1, 0, 7, 49, date(2026, 12, 31))

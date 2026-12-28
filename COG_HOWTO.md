@@ -16,7 +16,11 @@ Check-ins and resets update the latest board in place. Earlier boards remain sna
 - **Submit stats** records your current consecutive days and your running total of 0% beers. Enter the full total and leave unchanged fields blank. The beer count carries over from year to year.
 - **Reset streak** asks for private confirmation. You keep your beer count and all earned awards.
 - **Review a drink** shares your name, review and optional image with the group.
-- **My achievements** shows earned awards and remaining milestones privately. **Award roles** lets you show all current and future awards, choose specific awards, or hide them all. Public awards start off. Hide awards before leaving if you want them removed.
+- **My achievements** shows earned awards and remaining milestones privately. Public award roles start off. Under **Award roles**, choose **Auto-show highest award** to display your highest unlocked award across both categories. You can also select a shortlist and display only its highest award, or hide all awards. Hide awards before leaving if you want them removed.
+
+From highest to lowest, the order is Iron Cross of Endurance, Zero Percent Hero, Endurance Medal, Boozeless Brigadier, Campaign Star, Designated Marksman and Patrol Ribbon.
+
+Discord administrators and members with the 7DR administration role (`1213495462632361994`) can use `/zerostats` in the private channel. Choose a member and enter replacement totals for `days`, `beers` or both. Omitted totals stay unchanged. To clear both totals, choose `reset:True` on its own. Check the private preview and confirm within two minutes. The latest board updates without a separate announcement. Corrections can unlock new awards. Lowering or resetting totals preserves earned awards and display preferences.
 
 Staff manage privacy in Discord for channel `1587148390238789766`. Anyone with channel access can use the board, including members without the Zero Regiment role. The bot leaves channel permissions unchanged. Grant the Zero Regiment role access in Discord for self-service membership. The bot needs View Channel, Read Message History, Send Messages, Embed Links and Attach Files, plus Manage Roles and a position above the access and award roles for role assignment. Keep `zero_regiment.db` in the persistent bot data directory private.
 
