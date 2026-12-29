@@ -120,3 +120,75 @@ def test_permissions_and_animated_post():
         assert len(final["embed"].fields) == 4
         assert not panel.running
     asyncio.run(run())
+
+
+def test_persistent_panel_reconnect_restart_and_replacement(tmp_path):
+    async def run():
+        bot = Mock()
+        channel = bot.get_channel.return_value
+        channel.guild.id = spin.MAIN_GUILD_ID
+        message = SimpleNamespace(id=101, author=bot.user, edit=AsyncMock())
+        channel.send = AsyncMock(return_value=message)
+        channel.fetch_message = AsyncMock(return_value=message)
+        with patch.object(spin, "PANEL_STATE", tmp_path / "panel.json"):
+            first = spin.MapSpin(bot)
+            assert first.panel.is_persistent()
+            assert len(first.panel.to_components()) == 5
+            await first.sync_panel()
+            bot.get_channel.assert_called_once_with(1587549283299627038)
+            await first.sync_panel()
+            first.cog_unload()
+            second = spin.MapSpin(bot)
+            await second.sync_panel()
+            channel.send.assert_awaited_once()
+            channel.fetch_message.assert_awaited_with(101)
+            assert message.edit.await_count == 2
+            assert message.edit.call_args.kwargs["view"] is second.panel
+            channel.fetch_message.side_effect = discord.NotFound(Mock(status=404), "deleted")
+            channel.send.return_value = SimpleNamespace(id=102)
+            await second.on_raw_message_delete(SimpleNamespace(channel_id=spin.PANEL_CHANNEL, message_id=101))
+            assert channel.send.await_count == 2
+            assert second.panel.message.id == 102
+            second.cog_unload()
+    asyncio.run(run())
+
+
+def test_shared_panel_ownership_team_names_and_reset():
+    async def run():
+        cog = spin.MapSpin(Mock())
+        panel = cog.panel
+        request, channel = interaction()
+        request.message = panel.message = SimpleNamespace(id=101, edit=AsyncMock())
+        request.channel_id = spin.PANEL_CHANNEL
+        assert await panel.interaction_check(request)
+        other, _ = interaction()
+        other.user.id = 2
+        other.channel_id, other.message = request.channel_id, request.message
+        assert not await panel.interaction_check(other)
+        await panel.team_names.callback(request)
+        modal = request.response.send_modal.call_args.args[0]
+        modal.first._value, modal.second._value = "7DR", "RMC"
+        await modal.on_submit(request)
+        assert panel.teams == ("7DR", "RMC")
+        await panel.reset.callback(request)
+        assert panel.teams == spin.DEFAULT_TEAMS and panel.owner_id is None
+        await modal.on_submit(request)
+        assert panel.owner_id is None and panel.teams == spin.DEFAULT_TEAMS
+        assert await panel.interaction_check(other)
+        panel.expires = 0
+        await cog.expire_setup()
+        assert panel.owner_id is None
+        assert await panel.interaction_check(request)
+        panel.custom = True
+        panel.selected = ("Foy",)
+        panel.channel_id = 123
+        panel.mid = panel.sides = panel.host = False
+        await panel.spin.callback(request)
+        channel.send.assert_awaited_once()
+        request.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        request.message.edit.assert_awaited_with(embed=panel.embed(), view=panel)
+        assert panel.owner_id is None and panel.channel_id == spin.PANEL_CHANNEL
+        assert panel.mid and panel.sides and panel.host and panel.pool == spin.TAF_MAPS
+        assert not panel.is_finished() and await panel.interaction_check(other)
+        cog.cog_unload()
+    asyncio.run(run())

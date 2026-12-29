@@ -652,6 +652,16 @@ The bot uses `set_broadcast` for the banner and `message_all_players` for rules.
 
 ## Map spin
 
+Use the permanent panel in <#1587549283299627038>. Choose **Set team names**
+to change 7DR and Opponent. The first person to use a control reserves the
+panel until they press **Reset**, complete a draw or leave it idle for ten
+minutes. The destination defaults to the panel channel. Setup details
+are visible to everyone in that channel.
+
+The bot refreshes the same panel on startup and replaces it if deleted.
+Keep `mapspin_state.json` in the bot data directory. The bot needs Read
+Message History in the panel channel.
+
 Run `/mapspin opponent:RMC` to open a private setup for 7DR vs RMC. Both names
 are optional. Use `team` to change 7DR. The default opponent is labelled Opponent.
 
