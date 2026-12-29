@@ -60,6 +60,7 @@ EXTENSIONS = (
     "cogs.rosterizer",
     "cogs.rank_directory",
     "cogs.hll_maps",
+    "cogs.mapspin",
     "cogs.officer_info",
     # "cogs.mapvote",  # Temporarily disabled.
 )

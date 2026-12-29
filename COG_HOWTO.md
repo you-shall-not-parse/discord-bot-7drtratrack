@@ -649,3 +649,21 @@ previous announcement. Disable the feed with the command before unloading the
 cog or stopping the bot if you want its last banner cleared.
 
 The bot uses `set_broadcast` for the banner and `message_all_players` for rules.
+
+## Map spin
+
+Run `/mapspin opponent:RMC` to open a private setup for 7DR vs RMC. Both names
+are optional. Use `team` to change 7DR. The default opponent is labelled Opponent.
+
+- **TAF pool** uses the 14 league maps. **Custom pool** lets you tick any of the
+  20 TAF daytime maps, including Stalingrad, Driel, Remagen, Smolensk, Tobruk and El Alamein.
+- Untick **Midpoint**, **Sides** or **Server host** to leave them out independently.
+- The target defaults to the current channel or thread. Change it in the channel
+  picker before pressing **Spin**. You and the bot need permission to view the
+  destination, send messages, embed links and attach files there.
+- The animation slows down and finishes on a result card. A single fixed map
+  with midpoint off goes straight to the card. Each draw is independent.
+
+Deploy `data/taf_maps`, `data/Bangers-Regular.ttf` and `data/BarlowCondensed-Bold.ttf`
+under the bot data directory. The daytime images come from the
+[TAF map source](https://github.com/MarechJ/hll_rcon_tool/tree/master/assets/hll/images/maps).
